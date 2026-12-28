@@ -7,7 +7,8 @@
 | AC-1.2 | FR-1 | `tests/integration/schema.test.ts` — money columns are BIGINT and currency is CAD | Pass | `transfers.amount_cents` and `ledger_entries.amount_cents` are `bigint` |
 | AC-1.3 | FR-1 | `tests/unit/ledger.test.ts` — unbalanced posted/pending_out/pending_in rejected | Pass | `UnbalancedLedgerError` |
 | AC-1.3 | FR-1 | `tests/integration/ledger-posting.test.ts` — balanced opening writes atomically; unbalanced writes nothing | Pass | row counts unchanged on rejection |
-| AC-1.3 | FR-1 | `tests/integration/schema.test.ts` — UPDATE/DELETE rejected by trigger | Pass | PostgreSQL: `ledger tables are append-only` |
-| AC-1.4 | FR-1 | `tests/unit/ledger.test.ts` and `tests/integration/accounts-api.test.ts` — derived balances | Pass | `GET /api/accounts` returns derived CAD cents; `availableCents = postedCents − pendingOutCents` |
+| AC-1.3 | FR-1 | `tests/integration/schema.test.ts` — UPDATE/DELETE/TRUNCATE rejected by trigger | Pass | PostgreSQL: `ledger tables are append-only` |
+| AC-1.3 | FR-1 | `tests/integration/ledger-posting.test.ts` — direct repository unbalanced post writes nothing | Pass | `UnbalancedLedgerError` and unchanged row counts |
+| AC-1.4 | FR-1 | `tests/unit/ledger.test.ts` and `tests/integration/accounts-api.test.ts` — derived balances including non-zero `pending_in` | Pass | `pendingInCents > 0` and `availableCents = postedCents − pendingOutCents` |
 | AC-1.4 | FR-1 | `tests/integration/schema.test.ts` — no mutable `balance` column | Pass | only `accounts.normal_balance` exists |
 | AC-1.5 | FR-1 | `tests/unit/architecture.test.ts` — no `next` imports; empty `.env.example` | Pass | source search and empty placeholder values |

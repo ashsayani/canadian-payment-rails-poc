@@ -57,4 +57,37 @@ describe("AC-1.3 balanced append-only ledger posting", () => {
     expect(await ledger.countTransactions()).toBe(beforeTx);
     expect(await ledger.countEntries()).toBe(beforeEntries);
   });
+
+  it("AC-1.3 rejects a direct repository post of unbalanced entries and writes nothing", async () => {
+    const { ledger } = createServices();
+    const beforeTx = await ledger.countTransactions();
+    const beforeEntries = await ledger.countEntries();
+
+    await expect(
+      ledger.postTransaction({
+        transferId: null,
+        kind: "opening",
+        description: "direct unbalanced repository write",
+        entries: [
+          {
+            accountId: SYSTEM_ACCOUNT_IDS.openingEquity,
+            direction: "debit",
+            layer: "posted",
+            amountCents: 700,
+            currency: "CAD",
+          },
+          {
+            accountId: "acct_operating",
+            direction: "credit",
+            layer: "posted",
+            amountCents: 650,
+            currency: "CAD",
+          },
+        ],
+      }),
+    ).rejects.toThrow(UnbalancedLedgerError);
+
+    expect(await ledger.countTransactions()).toBe(beforeTx);
+    expect(await ledger.countEntries()).toBe(beforeEntries);
+  });
 });

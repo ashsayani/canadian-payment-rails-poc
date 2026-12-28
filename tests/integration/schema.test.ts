@@ -73,4 +73,10 @@ describe("AC-1.3 append-only ledger triggers", () => {
       /append-only/,
     );
   });
+
+  it("AC-1.3 rejects TRUNCATE on ledger_entries and ledger_transactions", async () => {
+    const pool = getPool();
+    await expect(pool.query("TRUNCATE ledger_entries")).rejects.toThrow(/append-only/);
+    await expect(pool.query("TRUNCATE ledger_transactions CASCADE")).rejects.toThrow(/append-only/);
+  });
 });

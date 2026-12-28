@@ -6,6 +6,7 @@ import {
   buildEntry,
   buildLedgerTransaction,
   buildOpeningTransaction,
+  buildPendingIn,
   buildPendingOutHold,
   deriveAccountBalances,
 } from "@/domain/ledger";
@@ -158,8 +159,13 @@ describe("AC-1.4 derived balances", () => {
       clearingAccountId: SYSTEM_ACCOUNT_IDS.eftClearing,
       amountCents: 4000,
     });
+    const pendingIn = buildPendingIn({
+      customerAccountId: "acct_operating",
+      clearingAccountId: SYSTEM_ACCOUNT_IDS.eftClearing,
+      amountCents: 2500,
+    });
 
-    const customerEntries = [...opening.entries, ...hold.entries].filter(
+    const customerEntries = [...opening.entries, ...hold.entries, ...pendingIn.entries].filter(
       (entry) => entry.accountId === "acct_operating",
     );
     const balances = deriveAccountBalances(customerEntries);
@@ -167,9 +173,13 @@ describe("AC-1.4 derived balances", () => {
     expect(balances).toEqual({
       postedCents: 10_000,
       pendingOutCents: 4000,
-      pendingInCents: 0,
+      pendingInCents: 2500,
       availableCents: 6000,
     });
+    expect(balances.pendingInCents).toBeGreaterThan(0);
     expect(balances.availableCents).toBe(balances.postedCents - balances.pendingOutCents);
+    expect(balances.availableCents).not.toBe(
+      balances.postedCents - balances.pendingOutCents + balances.pendingInCents,
+    );
   });
 });

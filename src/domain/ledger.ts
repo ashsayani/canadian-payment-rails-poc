@@ -212,6 +212,35 @@ export function buildPendingOutHold(input: {
   });
 }
 
+export function buildPendingIn(input: {
+  customerAccountId: string;
+  clearingAccountId: string;
+  amountCents: unknown;
+  transferId?: string | null;
+  description?: string;
+}): LedgerTransactionDraft {
+  const amountCents = assertPositiveCents(input.amountCents);
+  return buildLedgerTransaction({
+    transferId: input.transferId ?? null,
+    kind: "hold",
+    description: input.description ?? `Pending in for ${input.customerAccountId}`,
+    entries: [
+      {
+        accountId: input.clearingAccountId,
+        direction: "debit",
+        layer: "pending_in",
+        amountCents,
+      },
+      {
+        accountId: input.customerAccountId,
+        direction: "credit",
+        layer: "pending_in",
+        amountCents,
+      },
+    ],
+  });
+}
+
 export function deriveAccountBalances(
   entries: ReadonlyArray<Pick<LedgerEntryDraft, "direction" | "layer" | "amountCents">>,
 ): AccountBalances {

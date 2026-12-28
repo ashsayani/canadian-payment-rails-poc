@@ -1,6 +1,10 @@
 import { and, asc, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { assertCad } from "../../domain/money";
-import type { PostedLedgerEntry } from "../../domain/ledger";
+import {
+  buildLedgerTransaction,
+  type LedgerTransactionDraft,
+  type PostedLedgerEntry,
+} from "../../domain/ledger";
 import type {
   AccountRecord,
   AccountRepository,
@@ -8,7 +12,6 @@ import type {
   LedgerRepository,
   LedgerTransactionRecord,
 } from "../../services/ports";
-import type { LedgerTransactionDraft } from "../../domain/ledger";
 import type { Database } from "./client";
 import { newId } from "./ids";
 import { accounts, ledgerEntries, ledgerTransactions } from "./schema";
@@ -59,9 +62,10 @@ export class DrizzleLedgerRepository implements LedgerRepository {
   constructor(private readonly db: Database) {}
 
   async postTransaction(draft: LedgerTransactionDraft): Promise<LedgerTransactionRecord> {
+    const validated = buildLedgerTransaction(draft);
     const transactionId = newId("ltx");
     const createdAt = new Date();
-    const entryRows = draft.entries.map((entry) => ({
+    const entryRows = validated.entries.map((entry) => ({
       id: newId("le"),
       ledgerTransactionId: transactionId,
       accountId: entry.accountId,
@@ -75,9 +79,9 @@ export class DrizzleLedgerRepository implements LedgerRepository {
     await this.db.transaction(async (tx) => {
       await tx.insert(ledgerTransactions).values({
         id: transactionId,
-        transferId: draft.transferId,
-        kind: draft.kind,
-        description: draft.description,
+        transferId: validated.transferId,
+        kind: validated.kind,
+        description: validated.description,
         createdAt,
       });
       await tx.insert(ledgerEntries).values(entryRows);
@@ -85,9 +89,9 @@ export class DrizzleLedgerRepository implements LedgerRepository {
 
     return {
       id: transactionId,
-      transferId: draft.transferId,
-      kind: draft.kind,
-      description: draft.description,
+      transferId: validated.transferId,
+      kind: validated.kind,
+      description: validated.description,
       createdAt,
       entries: entryRows.map((row) => toEntry(row)),
     };

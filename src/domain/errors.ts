@@ -44,3 +44,10 @@ export class AccountNotFoundError extends DomainError {
     this.name = "AccountNotFoundError";
   }
 }
+
+export class ValidationFailedError extends DomainError {
+  constructor(message: string) {
+    super("VALIDATION_FAILED", message, 400);
+    this.name = "ValidationFailedError";
+  }
+}
