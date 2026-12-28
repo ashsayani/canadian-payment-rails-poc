@@ -5,7 +5,6 @@ import {
   IdempotencyKeyInProgressError,
   IdempotencyKeyRequiredError,
   IdempotencyKeyReusedError,
-  InsufficientFundsError,
   RailSubmitFailedError,
   ValidationFailedError,
 } from "../domain/errors";
@@ -16,7 +15,6 @@ import {
   buildPendingInRelease,
   buildPendingOutHold,
   buildPendingOutHoldRelease,
-  deriveAccountBalances,
 } from "../domain/ledger";
 import {
   canonicalizeJson,
@@ -27,9 +25,11 @@ import {
 } from "../domain/transfer-request";
 import type {
   AccountRepository,
+  IdempotencyRecord,
   IdempotencyRepository,
   LedgerRepository,
   RailGateway,
+  TransferPostingRepository,
   TransferRecord,
   TransferRepository,
 } from "./ports";
@@ -47,6 +47,7 @@ export interface TransferServiceDeps {
   accounts: AccountRepository;
   ledger: LedgerRepository;
   transfers: TransferRepository;
+  posting: TransferPostingRepository;
   idempotency: IdempotencyRepository;
   rails: RailGateway;
   now?: () => Date;
@@ -109,6 +110,11 @@ export class TransferService {
       throw new ValidationFailedError("Idempotency-Key must be 1-180 characters");
     }
 
+    const existing = await this.deps.idempotency.get(key);
+    if (existing) {
+      return this.replayExisting(key, existing, input.rawBody);
+    }
+
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(input.rawBody) as unknown;
@@ -117,7 +123,7 @@ export class TransferService {
     }
 
     const request = parseCreateTransferRequest(parsedJson);
-    const requestHash = hashRequest(parsedJson);
+    const requestHash = hashRequest(request);
     const reserved = await this.deps.idempotency.tryReserve(key, requestHash, this.now());
 
     if (reserved) {
@@ -141,6 +147,21 @@ export class TransferService {
       });
       return mapped;
     }
+  }
+
+  private async replayExisting(
+    key: string,
+    existing: IdempotencyRecord,
+    rawBody: string,
+  ): Promise<TransferCommandResult> {
+    let requestHash: string;
+    try {
+      const parsedJson = JSON.parse(rawBody) as unknown;
+      requestHash = hashRequest(parseCreateTransferRequest(parsedJson));
+    } catch {
+      throw new IdempotencyKeyReusedError();
+    }
+    return this.replayOrWait(key, requestHash, existing);
   }
 
   private async replayOrWait(
@@ -193,9 +214,6 @@ export class TransferService {
 
   private async createEft(request: EftTransferRequest, idempotencyKey: string): Promise<TransferCommandResult> {
     const source = await this.requireCustomerAccount(request.sourceAccountId);
-    if (request.direction === "credit") {
-      await this.assertAvailable(source.id, request.amountCents);
-    }
 
     const createdAt = this.now();
     const transfer: TransferRecord = {
@@ -221,29 +239,32 @@ export class TransferService {
       updatedAt: createdAt,
     };
 
-    await this.deps.transfers.insert(transfer);
+    const ledgerDraft =
+      request.direction === "credit"
+        ? buildPendingOutHold({
+            customerAccountId: source.id,
+            clearingAccountId: SYSTEM_ACCOUNT_IDS.eftClearing,
+            amountCents: request.amountCents,
+            transferId: transfer.id,
+            description: `EFT credit hold ${transfer.id}`,
+          })
+        : buildPendingIn({
+            customerAccountId: source.id,
+            clearingAccountId: SYSTEM_ACCOUNT_IDS.eftClearing,
+            amountCents: request.amountCents,
+            transferId: transfer.id,
+            description: `EFT debit pending in ${transfer.id}`,
+          });
 
-    if (request.direction === "credit") {
-      await this.deps.ledger.postTransaction(
-        buildPendingOutHold({
-          customerAccountId: source.id,
-          clearingAccountId: SYSTEM_ACCOUNT_IDS.eftClearing,
-          amountCents: request.amountCents,
-          transferId: transfer.id,
-          description: `EFT credit hold ${transfer.id}`,
-        }),
-      );
-    } else {
-      await this.deps.ledger.postTransaction(
-        buildPendingIn({
-          customerAccountId: source.id,
-          clearingAccountId: SYSTEM_ACCOUNT_IDS.eftClearing,
-          amountCents: request.amountCents,
-          transferId: transfer.id,
-          description: `EFT debit pending in ${transfer.id}`,
-        }),
-      );
-    }
+    await this.deps.posting.postLockedTransfer({
+      lockAccountIds: [source.id],
+      fundsCheck:
+        request.direction === "credit"
+          ? { accountId: source.id, amountCents: request.amountCents }
+          : undefined,
+      transfer,
+      ledgerDraft,
+    });
 
     try {
       const submitted = await this.deps.rails.submit(
@@ -270,7 +291,6 @@ export class TransferService {
   private async createBook(request: BookTransferRequest): Promise<TransferCommandResult> {
     const source = await this.requireCustomerAccount(request.sourceAccountId);
     const destination = await this.requireCustomerAccount(request.destinationAccountId);
-    await this.assertAvailable(source.id, request.amountCents);
 
     const createdAt = this.now();
     const transfer: TransferRecord = {
@@ -296,16 +316,18 @@ export class TransferService {
       updatedAt: createdAt,
     };
 
-    await this.deps.transfers.insert(transfer);
-    await this.deps.ledger.postTransaction(
-      buildBookTransfer({
+    await this.deps.posting.postLockedTransfer({
+      lockAccountIds: [source.id, destination.id],
+      fundsCheck: { accountId: source.id, amountCents: request.amountCents },
+      transfer,
+      ledgerDraft: buildBookTransfer({
         sourceAccountId: source.id,
         destinationAccountId: destination.id,
         amountCents: request.amountCents,
         transferId: transfer.id,
         description: `Book transfer ${transfer.id}`,
       }),
-    );
+    });
 
     return { httpStatus: 201, body: serializeTransfer(transfer), replayed: false };
   }
@@ -346,14 +368,6 @@ export class TransferService {
       throw new AccountNotFoundError(accountId);
     }
     return account;
-  }
-
-  private async assertAvailable(accountId: string, amountCents: number): Promise<void> {
-    const entries = await this.deps.ledger.listEntriesForAccounts([accountId]);
-    const balances = deriveAccountBalances(entries.filter((entry) => entry.accountId === accountId));
-    if (balances.availableCents < amountCents) {
-      throw new InsufficientFundsError();
-    }
   }
 
   private mapError(error: unknown): TransferCommandResult {

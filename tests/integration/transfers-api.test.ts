@@ -345,6 +345,35 @@ describe("AC-2.6 Idempotency", () => {
     expect((reused.json.error as { code: string }).code).toBe("IDEMPOTENCY_KEY_REUSED");
   });
 
+  it("AC-2.6 omitted currency and explicit CAD replay as the same canonical request", async () => {
+    const withCurrency = eftCreditBody({ amountCents: 1250, sourceAccountId: "acct_reserve" });
+    const withoutCurrency = { ...withCurrency };
+    delete withoutCurrency.currency;
+
+    const first = await postJson(withoutCurrency, "ac-2-6-currency-default");
+    expect(first.status).toBe(201);
+
+    const replay = await postJson(withCurrency, "ac-2-6-currency-default");
+    expect(replay.status).toBe(201);
+    expect(replay.json).toEqual(first.json);
+    expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
+  });
+
+  it("AC-2.6 existing key with an invalid different body returns 409 IDEMPOTENCY_KEY_REUSED", async () => {
+    const first = await postJson(eftCreditBody({ amountCents: 1350 }), "ac-2-6-reuse-invalid");
+    expect(first.status).toBe(201);
+
+    const reused = await postJson(
+      eftCreditBody({
+        amountCents: 1350,
+        counterparty: { name: "Demo Vendor", routingNumber: "bad", accountNumber: "0001007" },
+      }),
+      "ac-2-6-reuse-invalid",
+    );
+    expect(reused.status).toBe(409);
+    expect((reused.json.error as { code: string }).code).toBe("IDEMPOTENCY_KEY_REUSED");
+  });
+
   it("AC-2.6 concurrent identical requests create exactly one transfer and one hold", async () => {
     const beforeTransfers = await countRows("transfers");
     const beforeHolds = await countRows("ledger_transactions");
@@ -411,6 +440,72 @@ describe("AC-2.8 Ledger invariants", () => {
   });
 });
 
+describe("AC-2.4 concurrent full-balance outgoing transfers", () => {
+  it("AC-2.4 concurrent full-balance EFT credits allow exactly one 201 and keep availableCents >= 0", async () => {
+    const before = await accountById("acct_operating");
+    expect(before.availableCents).toBeGreaterThan(0);
+    const amountCents = before.availableCents;
+    const beforeTransfers = await countRows("transfers");
+
+    const results = await Promise.all(
+      Array.from({ length: 12 }, (_, index) =>
+        postJson(
+          eftCreditBody({ sourceAccountId: "acct_operating", amountCents }),
+          `ac-2-4-eft-race-${index}`,
+        ),
+      ),
+    );
+
+    const created = results.filter((result) => result.status === 201);
+    const rejected = results.filter((result) => result.status === 422);
+    expect(created).toHaveLength(1);
+    expect(rejected).toHaveLength(11);
+    expect(rejected.every((result) => (result.json.error as { code: string }).code === "INSUFFICIENT_FUNDS")).toBe(
+      true,
+    );
+
+    const after = await accountById("acct_operating");
+    expect(after.availableCents).toBe(0);
+    expect(after.availableCents).toBeGreaterThanOrEqual(0);
+    expect(await countRows("transfers")).toBe(beforeTransfers + 1);
+  });
+
+  it("AC-2.4 concurrent full-balance Book transfers allow exactly one 201 and keep availableCents >= 0", async () => {
+    const before = await accountById("acct_reserve");
+    expect(before.availableCents).toBeGreaterThan(0);
+    const amountCents = before.availableCents;
+    const beforeTransfers = await countRows("transfers");
+
+    const results = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        postJson(
+          {
+            rail: "book",
+            amountCents,
+            currency: "CAD",
+            sourceAccountId: "acct_reserve",
+            destinationAccountId: "acct_payroll",
+          },
+          `ac-2-4-book-race-${index}`,
+        ),
+      ),
+    );
+
+    const created = results.filter((result) => result.status === 201);
+    const rejected = results.filter((result) => result.status === 422);
+    expect(created).toHaveLength(1);
+    expect(rejected).toHaveLength(7);
+    expect(rejected.every((result) => (result.json.error as { code: string }).code === "INSUFFICIENT_FUNDS")).toBe(
+      true,
+    );
+
+    const after = await accountById("acct_reserve");
+    expect(after.availableCents).toBe(0);
+    expect(after.availableCents).toBeGreaterThanOrEqual(0);
+    expect(await countRows("transfers")).toBe(beforeTransfers + 1);
+  });
+});
+
 describe("RailGateway idempotent resubmit", () => {
   it("returns a deterministic railReference when the same transfer is submitted twice", async () => {
     const created = await postJson(eftCreditBody({ amountCents: 1700 }), "ac-2-rail-resubmit");
@@ -433,5 +528,31 @@ describe("RailGateway idempotent resubmit", () => {
       [created.json.id],
     );
     expect(Number(rows.rows[0]?.count ?? 0)).toBe(1);
+  });
+
+  it("returns the same railReference when the same idempotencyKey is resubmitted", async () => {
+    const created = await postJson(eftCreditBody({ amountCents: 1800 }), "ac-2-rail-key-resubmit");
+    expect(created.status).toBe(201);
+    const { rails } = createServices();
+    const again = await rails.submit(
+      {
+        id: "tr_different_transfer_id",
+        rail: "eft",
+        direction: "credit",
+        amountCents: 1800,
+        currency: "CAD",
+      },
+      "ac-2-rail-key-resubmit",
+    );
+    expect(again.railReference).toBe(created.json.railReference);
+    const pool = getPool();
+    const rows = await pool.query<{ count: string; idempotency_key: string }>(
+      `SELECT count(*)::text AS count, min(idempotency_key) AS idempotency_key
+       FROM simulator_transfers
+       WHERE idempotency_key = $1`,
+      ["ac-2-rail-key-resubmit"],
+    );
+    expect(Number(rows.rows[0]?.count ?? 0)).toBe(1);
+    expect(rows.rows[0]?.idempotency_key).toBe("ac-2-rail-key-resubmit");
   });
 });

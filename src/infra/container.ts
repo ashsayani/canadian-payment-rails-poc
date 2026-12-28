@@ -3,6 +3,7 @@ import {
   DrizzleAccountRepository,
   DrizzleIdempotencyRepository,
   DrizzleLedgerRepository,
+  DrizzleTransferPostingRepository,
   DrizzleTransferRepository,
 } from "./db/repositories";
 import { LocalCanadianRailSimulator } from "./rail-simulator/local-canadian-rail-simulator";
@@ -20,6 +21,7 @@ export function createServices(options: CreateServicesOptions = {}) {
   const accounts = new DrizzleAccountRepository(db);
   const ledger = new DrizzleLedgerRepository(db);
   const transfers = new DrizzleTransferRepository(db);
+  const posting = new DrizzleTransferPostingRepository(db);
   const idempotency = new DrizzleIdempotencyRepository(db);
   const rails =
     options.railGateway ??
@@ -33,12 +35,14 @@ export function createServices(options: CreateServicesOptions = {}) {
       accounts,
       ledger,
       transfers,
+      posting,
       idempotency,
       rails,
     }),
     accounts,
     ledger,
     transfers,
+    posting,
     idempotency,
     rails,
   };

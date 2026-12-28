@@ -1,5 +1,6 @@
 import type { AccountBalances, LedgerTransactionDraft, PostedLedgerEntry } from "../domain/ledger";
 
+
 export type AccountKind = "customer" | "system";
 export type NormalBalance = "debit" | "credit";
 export type TransferRail = "eft" | "interac" | "book";
@@ -116,6 +117,20 @@ export interface TransferRepository {
   update(id: string, patch: TransferPatch): Promise<TransferRecord>;
   getById(id: string): Promise<TransferRecord | null>;
   count(): Promise<number>;
+}
+
+export interface LockedTransferPost {
+  lockAccountIds: string[];
+  fundsCheck?: {
+    accountId: string;
+    amountCents: number;
+  };
+  transfer: TransferRecord;
+  ledgerDraft: LedgerTransactionDraft;
+}
+
+export interface TransferPostingRepository {
+  postLockedTransfer(input: LockedTransferPost): Promise<void>;
 }
 
 export interface IdempotencyRepository {

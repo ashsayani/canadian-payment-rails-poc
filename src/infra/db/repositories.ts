@@ -1,7 +1,9 @@
 import { and, asc, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
+import { AccountNotFoundError, InsufficientFundsError } from "../../domain/errors";
 import { assertCad } from "../../domain/money";
 import {
   buildLedgerTransaction,
+  deriveAccountBalances,
   type LedgerTransactionDraft,
   type PostedLedgerEntry,
 } from "../../domain/ledger";
@@ -13,7 +15,9 @@ import type {
   LedgerListFilters,
   LedgerRepository,
   LedgerTransactionRecord,
+  LockedTransferPost,
   TransferPatch,
+  TransferPostingRepository,
   TransferRecord,
   TransferRepository,
 } from "../../services/ports";
@@ -280,6 +284,80 @@ export class DrizzleTransferRepository implements TransferRepository {
   async count(): Promise<number> {
     const rows = await this.db.select({ count: sql<number>`count(*)::int` }).from(transfers);
     return rows[0]?.count ?? 0;
+  }
+}
+
+export class DrizzleTransferPostingRepository implements TransferPostingRepository {
+  constructor(private readonly db: Database) {}
+
+  async postLockedTransfer(input: LockedTransferPost): Promise<void> {
+    const validated = buildLedgerTransaction(input.ledgerDraft);
+    const lockIds = [...new Set(input.lockAccountIds)].sort();
+    const transactionId = newId("ltx");
+    const createdAt = new Date();
+
+    await this.db.transaction(async (tx) => {
+      for (const accountId of lockIds) {
+        const locked = await tx.execute(sql`SELECT id FROM accounts WHERE id = ${accountId} FOR UPDATE`);
+        if (locked.rows.length === 0) {
+          throw new AccountNotFoundError(accountId);
+        }
+      }
+
+      if (input.fundsCheck) {
+        const entryRows = await tx
+          .select()
+          .from(ledgerEntries)
+          .where(eq(ledgerEntries.accountId, input.fundsCheck.accountId));
+        const balances = deriveAccountBalances(entryRows.map(toEntry));
+        if (balances.availableCents < input.fundsCheck.amountCents) {
+          throw new InsufficientFundsError();
+        }
+      }
+
+      await tx.insert(transfers).values({
+        id: input.transfer.id,
+        rail: input.transfer.rail,
+        direction: input.transfer.direction,
+        amountCents: input.transfer.amountCents,
+        currency: input.transfer.currency,
+        sourceAccountId: input.transfer.sourceAccountId,
+        destinationAccountId: input.transfer.destinationAccountId,
+        counterpartyName: input.transfer.counterpartyName,
+        counterpartyRouting: input.transfer.counterpartyRouting,
+        counterpartyAccount: input.transfer.counterpartyAccount,
+        counterpartyEmail: input.transfer.counterpartyEmail,
+        counterpartyPhone: input.transfer.counterpartyPhone,
+        cpaTransactionCode: input.transfer.cpaTransactionCode,
+        interacDeliveryMode: input.transfer.interacDeliveryMode,
+        status: input.transfer.status,
+        returnCode: input.transfer.returnCode,
+        railReference: input.transfer.railReference,
+        failureReason: input.transfer.failureReason,
+        createdAt: input.transfer.createdAt,
+        updatedAt: input.transfer.updatedAt,
+      });
+
+      await tx.insert(ledgerTransactions).values({
+        id: transactionId,
+        transferId: validated.transferId,
+        kind: validated.kind,
+        description: validated.description,
+        createdAt,
+      });
+      await tx.insert(ledgerEntries).values(
+        validated.entries.map((entry) => ({
+          id: newId("le"),
+          ledgerTransactionId: transactionId,
+          accountId: entry.accountId,
+          direction: entry.direction,
+          layer: entry.layer,
+          amountCents: entry.amountCents,
+          currency: entry.currency,
+          createdAt,
+        })),
+      );
+    });
   }
 }
 

@@ -176,6 +176,7 @@ export const simulatorTransfers = pgTable(
   {
     railReference: text("rail_reference").primaryKey(),
     transferId: text("transfer_id").notNull().unique(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
     rail: text("rail").notNull(),
     direction: text("direction").notNull(),
     state: text("state").notNull(),
