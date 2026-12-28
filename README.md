@@ -1,2 +1,47 @@
-# canadian-payment-rails-poc
-Clean-room Canadian payment rails POC (EFT, Interac e-Transfer, Book in CAD) with a double-entry ledger and signed webhook simulator — built to test agentic AI coding workflows.
+# Canadian Payment Rails POC
+
+Clean-room public proof of concept for Canadian payment rails in CAD: Canadian EFT, Interac e-Transfer, and Book transfers, backed by an append-only double-entry ledger and a local signed-webhook rail simulator.
+
+V1 runs entirely in this repository. There is no external sandbox, provider account, or API key. The only secret is a local webhook signing secret shared between the simulator and `/api/webhooks/rail`.
+
+## What this repo demonstrates
+
+- **CAD integer cents** for every amount, with no floating-point money math.
+- **Append-only double-entry ledger** whose available and pending balances are derived from ledger entries, never stored as a mutable `balance` column.
+- **Rail-aware origination** for `eft` (`ca_cpa` routing, account number, CPA transaction code), `interac` (credit only, email or mobile), and `book` (internal account pair).
+- **Strict idempotency** via `Idempotency-Key` on transfer requests and `X-Event-ID` on webhooks.
+- **Signed webhooks** (hex HMAC-SHA-256 in `X-Signature`) that settle, return, decline, expire, or cancel pending transfers and post compensating reversals when needed.
+- **`RailGateway` port** so `LocalCanadianRailSimulator` can later be swapped for a real Canadian payment provider without changing the ledger or state machine.
+
+## Specs and rules
+
+| Document | Purpose |
+| --- | --- |
+| [`docs/PRD.md`](docs/PRD.md) | V1 product requirements, rails, FR-1 through FR-5, 5-day plan, and definition of done |
+| [`docs/SPEC.md`](docs/SPEC.md) | Architecture, schema, ledger math, API contracts, simulator design, and webhook state machine |
+| [`.cursor/rules/`](.cursor/rules/) | Always-on Cursor rules for architecture, ledger invariants, Canadian rails and webhooks, and QA evidence |
+
+The four rule files are:
+
+- [`.cursor/rules/00-architecture-and-repo.mdc`](.cursor/rules/00-architecture-and-repo.mdc)
+- [`.cursor/rules/10-double-entry-ledger.mdc`](.cursor/rules/10-double-entry-ledger.mdc)
+- [`.cursor/rules/20-canadian-rails-and-webhooks.mdc`](.cursor/rules/20-canadian-rails-and-webhooks.mdc)
+- [`.cursor/rules/30-testing-and-qa-evidence.mdc`](.cursor/rules/30-testing-and-qa-evidence.mdc)
+
+## Agentic delivery workflow
+
+Implementation and verification stay on separate agents so no single agent grades its own homework.
+
+1. **Ticket intake** — Each feature starts as a scoped Jira ticket tied to FR-1–FR-5, with Given/When/Then acceptance criteria, rail rules, and ledger invariants.
+2. **Implementing Cloud Agent** — Reads the ticket, `docs/PRD.md`, `docs/SPEC.md`, and `.cursor/rules/`, plans the change, implements it, runs tests against the local simulator, and opens a PR.
+3. **Independent QA / Verification Agent** — Fresh context. Maps every acceptance criterion to a named integration or Playwright test, runs adversarial edge cases, and posts an `AC → Test → Pass/Fail → Evidence` table on the PR and Jira ticket.
+4. **Automated PR review** — Diff review against `.cursor/rules` and Bugbot checks integer CAD cents, zero-sum ledger, idempotency, signed webhooks, framework-agnostic domain, and the clean-room boundary.
+5. **CI gate and human sign-off** — GitHub Actions runs typecheck, unit/integration tests, and Playwright E2E on the local simulator. A human reviewer checks the QA evidence before merge.
+
+## Status
+
+This repository currently holds the V1 PRD, technical spec, and Cursor rules. Application code, the CAD schema, and the Day 1 ledger land in subsequent tickets, starting with ledger implementation.
+
+## License
+
+[MIT](LICENSE)

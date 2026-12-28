@@ -1,0 +1,34 @@
+---
+description: Canadian rail validation (EFT, Interac, Book), local signed-webhook simulator, and webhook safety
+globs:
+alwaysApply: true
+---
+
+# Canadian rails and webhooks
+
+## Rail validation (POST /api/transfers)
+- eft: direction credit or debit. counterparty.routingNumber matches ^0\d{8}$ (ca_cpa: 0 + 3-digit institution + 5-digit transit). counterparty.accountNumber is 7-12 digits. cpaTransactionCode is required and matches ^\d{3}$ (for example 200, 450).
+- interac: direction credit only; reject debit. Require counterparty.email or counterparty.mobile. deliveryMode is autodeposit or security_question. Reject routing and account numbers.
+- book: destinationAccountId is a different customer account. Settles immediately with posted entries and status completed.
+- currency is always CAD.
+- Validate with the Zod discriminated union on rail in src/domain; do not scatter rail checks in route handlers.
+
+## Local signed-webhook rail simulator
+- LocalCanadianRailSimulator implements RailGateway. V1 uses no external sandbox or provider API keys.
+- The simulator delivers real HTTP POST webhooks to /api/webhooks/rail signed with hex HMAC-SHA-256 in X-Signature over the raw body.
+- Each event keeps one X-Event-ID across redeliveries; X-Delivery-ID is unique per attempt.
+- Auto-settlement delays are configurable; tests and CI use triggers or zero delays for determinism.
+- Simulator trigger endpoints (/api/simulator/events) and the Demo Controls panel are available only when DEMO_CONTROLS_ENABLED=true.
+- Only the simulator writes simulator_* tables; the app reads rail state only through webhooks and RailGateway.
+
+## Webhooks (POST /api/webhooks/rail)
+- Verify X-Signature with RAIL_WEBHOOK_SECRET, constant-time compare. Invalid: 401, no writes.
+- Deduplicate by X-Event-ID. Duplicate: 200, no ledger writes.
+- Decide transitions from the transfer's current status and rail, never from arrival order:
+  - EFT pending + completed -> completed: release hold, post settlement.
+  - Interac pending + deposited -> completed: release hold, post settlement.
+  - pending + returned/declined/expired/cancelled/failed -> release hold.
+  - EFT completed + returned -> returned: post compensating reversal entries and store the CPA return code (901, 902, 903).
+  - returned, declined, expired, cancelled, and failed are terminal; a late completed or deposited is ignored.
+- If a webhook arrives before the rail reference is saved, store it as unmatched and reconcile after saving the reference.
+- Apply the event record, ledger writes, and status change in one DB transaction.
