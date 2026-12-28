@@ -6,7 +6,8 @@ V1 runs entirely in this repository. There is no external sandbox, provider acco
 
 ## What this repo demonstrates
 
-- **CAD integer cents** for every amount, with no floating-point money math.
+- **CAD integer cents** for every amount, stored as PostgreSQL `BIGINT`, with no floating-point money math.
+- **PostgreSQL + Drizzle `pg-core`** as the V1 database, with Docker Compose for local development and a Postgres service container in CI.
 - **Append-only double-entry ledger** whose available and pending balances are derived from ledger entries, never stored as a mutable `balance` column.
 - **Rail-aware origination** for `eft` (`ca_cpa` routing, account number, CPA transaction code), `interac` (credit only, email or mobile), and `book` (internal account pair).
 - **Strict idempotency** via `Idempotency-Key` on transfer requests and `X-Event-ID` on webhooks.

@@ -29,14 +29,15 @@ The build-ready V1 specification for the clean-room Canadian payment rails demo 
 | Currency | CAD, integer cents only |
 | Rails | Canadian EFT (`eft`), Interac e-Transfer (`interac`), Book (`book`) |
 | Rail backend | `LocalCanadianRailSimulator` behind the `RailGateway` port |
-| Stack | TypeScript, Next.js (App Router), Drizzle ORM, Postgres or SQLite |
+| Stack | TypeScript, Next.js (App Router), Drizzle ORM (`drizzle-orm/pg-core`), PostgreSQL |
 | Repo | Clean-room public GitHub repo |
 
 ## Scope and design decisions
 
 | Item | Value | Detail |
 | --- | --- | --- |
-| Currency | CAD | Every amount is integer CAD cents (`amountCents`); schema checks `currency = 'CAD'` |
+| Currency | CAD | Every amount is integer CAD cents (`amountCents`); PostgreSQL stores cents as `BIGINT`; schema checks `currency = 'CAD'` |
+| Database | PostgreSQL | V1 uses PostgreSQL only. Local development runs Postgres with Docker Compose; CI uses a Postgres service container. Schema and repositories use Drizzle `drizzle-orm/pg-core`. |
 | EFT routing | `ca_cpa` | 9 digits: `0` + 3-digit institution number + 5-digit transit number (for example `000494480`), plus a 7–12 digit account number |
 | EFT transaction codes | 3-digit CPA code | Required on every EFT, for example `200` payroll, `450` miscellaneous payments |
 | EFT returns | CPA return codes | `901` NSF (debit only), `902` Account Not Found, `903` Payment Stopped/Recalled; a return posts compensating reversal entries |
@@ -77,7 +78,7 @@ canadian-payment-rails-poc/
 │  │  ├─ query-service.ts         # accounts, transfers, ledger reads
 │  │  └─ ports.ts                 # LedgerRepo, TransferRepo, RailGateway interfaces
 │  ├─ infra/
-│  │  ├─ db/                      # Drizzle schema, migrations, repositories
+│  │  ├─ db/                      # Drizzle pg-core schema, migrations, repositories
 │  │  └─ rail-simulator/
 │  │     ├─ local-canadian-rail-simulator.ts  # LocalCanadianRailSimulator implements RailGateway
 │  │     ├─ signer.ts             # HMAC-SHA-256 signing of outgoing webhooks
@@ -99,16 +100,22 @@ canadian-payment-rails-poc/
 ├─ tests/
 │  ├─ unit/  integration/  e2e/   # Playwright in e2e/
 │  └─ traceability/               # AC -> test map used by the QA agent
-└─ .github/workflows/ci.yml
+├─ docker-compose.yml             # local PostgreSQL for development
+└─ .github/workflows/ci.yml       # includes a Postgres service container
 ```
 
 Dependencies point inward: route handlers call services, services call domain logic and ports, and infra implements the ports. `src/domain/` and `src/services/` never import Next.js, so the ledger and state machine can be tested without a server.
 
+Local development starts PostgreSQL with Docker Compose. GitHub Actions CI starts a Postgres service container for integration and Playwright runs.
+
 ## Database schema
 
+Drizzle table definitions live in `src/infra/db/` and import from `drizzle-orm/pg-core`. CAD cent columns use Drizzle `bigint` mapped to PostgreSQL `BIGINT`. Timestamp columns use `TIMESTAMPTZ`. Boolean columns use `BOOLEAN`.
+
 ```sql
--- Portable SQL (Postgres; SQLite uses TEXT ids/timestamps and INTEGER for booleans).
--- Money columns are BIGINT (Postgres) or INTEGER (SQLite) CAD cents. Never REAL/FLOAT.
+-- PostgreSQL schema for V1.
+-- Money columns are BIGINT CAD cents. Never REAL/FLOAT/DOUBLE PRECISION.
+-- Timestamps are TIMESTAMPTZ. Booleans are BOOLEAN.
 
 CREATE TABLE accounts (
   id              TEXT PRIMARY KEY,
@@ -116,7 +123,7 @@ CREATE TABLE accounts (
   kind            TEXT NOT NULL CHECK (kind IN ('customer', 'system')),
   normal_balance  TEXT NOT NULL CHECK (normal_balance IN ('debit', 'credit')),
   currency        TEXT NOT NULL DEFAULT 'CAD' CHECK (currency = 'CAD'),
-  created_at      TEXT NOT NULL
+  created_at      TIMESTAMPTZ NOT NULL
 );
 -- Seed system accounts: sys_eft_clearing, sys_interac_clearing, sys_opening_equity (credit-normal).
 
@@ -141,8 +148,8 @@ CREATE TABLE transfers (
   return_code             TEXT,                               -- CPA return code, e.g. 901, 902, 903
   rail_reference          TEXT UNIQUE,                        -- id assigned by the rail simulator
   failure_reason          TEXT,
-  created_at              TEXT NOT NULL,
-  updated_at              TEXT NOT NULL,
+  created_at              TIMESTAMPTZ NOT NULL,
+  updated_at              TIMESTAMPTZ NOT NULL,
   CHECK (rail <> 'interac' OR direction = 'credit'),
   CHECK (rail <> 'eft' OR (counterparty_routing IS NOT NULL AND counterparty_account IS NOT NULL
                            AND cpa_transaction_code IS NOT NULL)),
@@ -158,7 +165,7 @@ CREATE TABLE ledger_transactions (
   kind          TEXT NOT NULL CHECK (kind IN
                   ('opening', 'hold', 'hold_release', 'settlement', 'reversal', 'book')),
   description   TEXT NOT NULL,
-  created_at    TEXT NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL,
   UNIQUE (transfer_id, kind)          -- a transfer posts each kind at most once
 );
 CREATE INDEX ledger_transactions_transfer_idx ON ledger_transactions (transfer_id);
@@ -171,7 +178,7 @@ CREATE TABLE ledger_entries (
   layer                   TEXT NOT NULL CHECK (layer IN ('posted', 'pending_out', 'pending_in')),
   amount_cents            BIGINT NOT NULL CHECK (amount_cents > 0),
   currency                TEXT NOT NULL DEFAULT 'CAD' CHECK (currency = 'CAD'),
-  created_at              TEXT NOT NULL
+  created_at              TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX ledger_entries_account_idx ON ledger_entries (account_id, layer, direction);
 CREATE INDEX ledger_entries_txn_idx ON ledger_entries (ledger_transaction_id);
@@ -186,7 +193,7 @@ CREATE TABLE idempotency_keys (
   transfer_id       TEXT REFERENCES transfers(id),
   response_status   INTEGER,
   response_body     TEXT,                        -- JSON replayed on duplicate requests
-  created_at        TEXT NOT NULL
+  created_at        TIMESTAMPTZ NOT NULL
 );
 
 CREATE TABLE webhook_events (
@@ -196,8 +203,8 @@ CREATE TABLE webhook_events (
   transfer_id       TEXT REFERENCES transfers(id),
   payload           TEXT NOT NULL,               -- raw verified body
   outcome           TEXT NOT NULL CHECK (outcome IN ('applied', 'ignored', 'unmatched')),
-  received_at       TEXT NOT NULL,
-  processed_at      TEXT
+  received_at       TIMESTAMPTZ NOT NULL,
+  processed_at      TIMESTAMPTZ
 );
 CREATE INDEX webhook_events_ref_idx ON webhook_events (rail_reference);
 
@@ -209,8 +216,8 @@ CREATE TABLE simulator_transfers (
   direction         TEXT NOT NULL,
   state             TEXT NOT NULL,               -- simulator-side lifecycle state
   auto_outcome      TEXT,                        -- outcome fired after the delay, if any
-  deliver_at        TEXT,
-  created_at        TEXT NOT NULL
+  deliver_at        TIMESTAMPTZ,
+  created_at        TIMESTAMPTZ NOT NULL
 );
 
 CREATE TABLE simulator_events (
@@ -218,7 +225,7 @@ CREATE TABLE simulator_events (
   rail_reference    TEXT NOT NULL REFERENCES simulator_transfers(rail_reference),
   event_name        TEXT NOT NULL,
   payload           TEXT NOT NULL,               -- exact bytes signed and delivered
-  created_at        TEXT NOT NULL
+  created_at        TIMESTAMPTZ NOT NULL
 );
 
 CREATE TABLE simulator_deliveries (
@@ -227,7 +234,7 @@ CREATE TABLE simulator_deliveries (
   attempt           INTEGER NOT NULL,
   signature_mode    TEXT NOT NULL CHECK (signature_mode IN ('valid', 'invalid')),
   response_status   INTEGER,
-  delivered_at      TEXT NOT NULL
+  delivered_at      TIMESTAMPTZ NOT NULL
 );
 ```
 
@@ -500,12 +507,17 @@ alwaysApply: true
 
 ## Clean-room boundary
 - This is a public, clean-room repository. Never add Neo Financial code, schemas, credentials, internal service names, or internal terminology to code, docs, tests, fixtures, commit messages, or Jira text.
-- Never commit secrets. Keep .env* out of git and document variables in .env.example with empty values (RAIL_WEBHOOK_SECRET, DEMO_CONTROLS_ENABLED, simulator delays).
+- Never commit secrets. Keep .env* out of git and document variables in .env.example with empty values (DATABASE_URL, RAIL_WEBHOOK_SECRET, DEMO_CONTROLS_ENABLED, simulator delays).
+
+## Database
+- V1 uses PostgreSQL. Define tables with Drizzle ORM from drizzle-orm/pg-core.
+- Persist CAD cents as PostgreSQL BIGINT.
+- Local development runs PostgreSQL with Docker Compose. CI uses a Postgres service container.
 
 ## Layers
 - src/domain/: pure TypeScript. No imports from next, react, the database driver, or HTTP clients.
 - src/services/: orchestration (transfers, webhooks, queries). Depends on ports in src/services/ports.ts only.
-- src/infra/: Drizzle repositories and LocalCanadianRailSimulator implement those ports.
+- src/infra/: Drizzle pg-core repositories and LocalCanadianRailSimulator implement those ports.
 - Rails are reached only through the RailGateway port, so a real Canadian payment provider can be added later without changing domain or services.
 - src/app/api/: thin route handlers that parse input, call a service, and map typed domain errors to HTTP responses.
 - src/app/ pages: UI only, including the Demo Controls panel. Never write ledger tables directly.
@@ -531,7 +543,8 @@ alwaysApply: true
 
 ## Money
 - Store and compute every amount as integer CAD cents (amountCents: number, safe integer, > 0 for transfers). currency is always CAD.
-- Never use floats, parseFloat, toFixed for math, or REAL/FLOAT columns. Format dollars only at the UI edge.
+- Persist CAD cents as PostgreSQL BIGINT through Drizzle drizzle-orm/pg-core bigint columns.
+- Never use floats, parseFloat, toFixed for math, or REAL/FLOAT/DOUBLE PRECISION columns. Format dollars only at the UI edge.
 
 ## Double-entry ledger
 - ledger_transactions and ledger_entries are append-only. Never UPDATE or DELETE them; correct mistakes with new reversal transactions.
@@ -621,7 +634,7 @@ alwaysApply: true
 | AC-x.y | FR-n | test name | Pass/Fail | API output, DB assertion, or Playwright screenshot/trace |
 
 - Any acceptance criterion without a passing test blocks QA sign-off.
-- CI (.github/workflows/ci.yml) runs typecheck, unit, integration, and Playwright E2E against the local simulator as a required merge gate, with no external services.
+- CI (.github/workflows/ci.yml) runs typecheck, unit, integration, and Playwright E2E against the local simulator and a Postgres service container as a required merge gate, with no external payment services.
 - A human reviews the traceability table and evidence before merge.
 ```
 

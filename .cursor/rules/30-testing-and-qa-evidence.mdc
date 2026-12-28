@@ -24,5 +24,5 @@ alwaysApply: true
 | AC-x.y | FR-n | test name | Pass/Fail | API output, DB assertion, or Playwright screenshot/trace |
 
 - Any acceptance criterion without a passing test blocks QA sign-off.
-- CI (.github/workflows/ci.yml) runs typecheck, unit, integration, and Playwright E2E against the local simulator as a required merge gate, with no external services.
+- CI (.github/workflows/ci.yml) runs typecheck, unit, integration, and Playwright E2E against the local simulator and a Postgres service container as a required merge gate, with no external payment services.
 - A human reviews the traceability table and evidence before merge.

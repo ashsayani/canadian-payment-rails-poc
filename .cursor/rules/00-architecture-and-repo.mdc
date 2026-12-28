@@ -8,12 +8,17 @@ alwaysApply: true
 
 ## Clean-room boundary
 - This is a public, clean-room repository. Never add Neo Financial code, schemas, credentials, internal service names, or internal terminology to code, docs, tests, fixtures, commit messages, or Jira text.
-- Never commit secrets. Keep .env* out of git and document variables in .env.example with empty values (RAIL_WEBHOOK_SECRET, DEMO_CONTROLS_ENABLED, simulator delays).
+- Never commit secrets. Keep .env* out of git and document variables in .env.example with empty values (DATABASE_URL, RAIL_WEBHOOK_SECRET, DEMO_CONTROLS_ENABLED, simulator delays).
+
+## Database
+- V1 uses PostgreSQL. Define tables with Drizzle ORM from drizzle-orm/pg-core.
+- Persist CAD cents as PostgreSQL BIGINT.
+- Local development runs PostgreSQL with Docker Compose. CI uses a Postgres service container.
 
 ## Layers
 - src/domain/: pure TypeScript. No imports from next, react, the database driver, or HTTP clients.
 - src/services/: orchestration (transfers, webhooks, queries). Depends on ports in src/services/ports.ts only.
-- src/infra/: Drizzle repositories and LocalCanadianRailSimulator implement those ports.
+- src/infra/: Drizzle pg-core repositories and LocalCanadianRailSimulator implement those ports.
 - Rails are reached only through the RailGateway port, so a real Canadian payment provider can be added later without changing domain or services.
 - src/app/api/: thin route handlers that parse input, call a service, and map typed domain errors to HTTP responses.
 - src/app/ pages: UI only, including the Demo Controls panel. Never write ledger tables directly.

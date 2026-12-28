@@ -8,7 +8,8 @@ alwaysApply: true
 
 ## Money
 - Store and compute every amount as integer CAD cents (amountCents: number, safe integer, > 0 for transfers). currency is always CAD.
-- Never use floats, parseFloat, toFixed for math, or REAL/FLOAT columns. Format dollars only at the UI edge.
+- Persist CAD cents as PostgreSQL BIGINT through Drizzle drizzle-orm/pg-core bigint columns.
+- Never use floats, parseFloat, toFixed for math, or REAL/FLOAT/DOUBLE PRECISION columns. Format dollars only at the UI edge.
 
 ## Double-entry ledger
 - ledger_transactions and ledger_entries are append-only. Never UPDATE or DELETE them; correct mistakes with new reversal transactions.

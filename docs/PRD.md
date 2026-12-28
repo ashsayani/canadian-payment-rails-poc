@@ -24,7 +24,7 @@ Clean-room TypeScript/Next.js Canadian banking app in CAD with Canadian EFT, Int
 | Currency | CAD (integer cents) |
 | Rails | Canadian EFT (`eft`), Interac e-Transfer (`interac`), Book (`book`) |
 | Rail backend | Local signed-webhook rail simulator (`LocalCanadianRailSimulator`); no external sandbox or API keys |
-| Stack | TypeScript, Next.js, Postgres / SQLite, Drizzle or Prisma |
+| Stack | TypeScript, Next.js, PostgreSQL, Drizzle ORM (`drizzle-orm/pg-core`) |
 | Issue tracker | Personal Jira Cloud (Atlassian MCP) |
 | Repo scope | Clean-room public GitHub repo (zero proprietary code) |
 
@@ -134,7 +134,7 @@ Implementation and verification are split across separate agents so no single ag
 ## 5-day build plan
 
 1. **Day 1 — Foundation, rules, and double-entry ledger**  
-   Bootstrap the Next.js (TypeScript) repo, commit `docs/PRD.md`, `docs/SPEC.md`, and `.cursor/rules/`, set up the CAD database schema, and ship the append-only double-entry ledger with derived available/pending CAD balances and unit tests.
+   Bootstrap the Next.js (TypeScript) repo, commit `docs/PRD.md`, `docs/SPEC.md`, and `.cursor/rules/`, set up the PostgreSQL CAD schema with Drizzle `pg-core` and `BIGINT` cents, and ship the append-only double-entry ledger with derived available/pending CAD balances and unit tests.
 
 2. **Day 2 — RailGateway port, local simulator, Book transfers, and Canadian EFT**  
    Define the `RailGateway` port and `LocalCanadianRailSimulator`, add `ca_cpa` routing, account number, and CPA transaction code validation, EFT credit/debit origination with pending holds, internal Book transfers, and `Idempotency-Key` enforcement.
