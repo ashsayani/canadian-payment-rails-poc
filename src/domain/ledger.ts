@@ -241,6 +241,99 @@ export function buildPendingIn(input: {
   });
 }
 
+export function buildPendingOutHoldRelease(input: {
+  customerAccountId: string;
+  clearingAccountId: string;
+  amountCents: unknown;
+  transferId?: string | null;
+  description?: string;
+}): LedgerTransactionDraft {
+  const amountCents = assertPositiveCents(input.amountCents);
+  return buildLedgerTransaction({
+    transferId: input.transferId ?? null,
+    kind: "hold_release",
+    description: input.description ?? `Release pending out hold for ${input.customerAccountId}`,
+    entries: [
+      {
+        accountId: input.customerAccountId,
+        direction: "credit",
+        layer: "pending_out",
+        amountCents,
+      },
+      {
+        accountId: input.clearingAccountId,
+        direction: "debit",
+        layer: "pending_out",
+        amountCents,
+      },
+    ],
+  });
+}
+
+export function buildPendingInRelease(input: {
+  customerAccountId: string;
+  clearingAccountId: string;
+  amountCents: unknown;
+  transferId?: string | null;
+  description?: string;
+}): LedgerTransactionDraft {
+  const amountCents = assertPositiveCents(input.amountCents);
+  return buildLedgerTransaction({
+    transferId: input.transferId ?? null,
+    kind: "hold_release",
+    description: input.description ?? `Release pending in for ${input.customerAccountId}`,
+    entries: [
+      {
+        accountId: input.clearingAccountId,
+        direction: "credit",
+        layer: "pending_in",
+        amountCents,
+      },
+      {
+        accountId: input.customerAccountId,
+        direction: "debit",
+        layer: "pending_in",
+        amountCents,
+      },
+    ],
+  });
+}
+
+export function buildBookTransfer(input: {
+  sourceAccountId: string;
+  destinationAccountId: string;
+  amountCents: unknown;
+  transferId?: string | null;
+  description?: string;
+}): LedgerTransactionDraft {
+  const amountCents = assertPositiveCents(input.amountCents);
+  if (!input.sourceAccountId || !input.destinationAccountId) {
+    throw new InvalidLedgerError("book transfer requires source and destination accounts");
+  }
+  if (input.sourceAccountId === input.destinationAccountId) {
+    throw new InvalidLedgerError("book transfer accounts must differ");
+  }
+  return buildLedgerTransaction({
+    transferId: input.transferId ?? null,
+    kind: "book",
+    description: input.description ?? `Book transfer ${input.sourceAccountId} to ${input.destinationAccountId}`,
+    entries: [
+      {
+        accountId: input.sourceAccountId,
+        direction: "debit",
+        layer: "posted",
+        amountCents,
+      },
+      {
+        accountId: input.destinationAccountId,
+        direction: "credit",
+        layer: "posted",
+        amountCents,
+      },
+    ],
+  });
+}
+
 export function deriveAccountBalances(
   entries: ReadonlyArray<Pick<LedgerEntryDraft, "direction" | "layer" | "amountCents">>,
 ): AccountBalances {

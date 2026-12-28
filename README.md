@@ -50,7 +50,7 @@ npm install
 npm run db:setup
 ```
 
-4. Run the app with `npm run dev`. Day 1 exposes `GET /api/accounts` and `GET /api/ledger`.
+4. Run the app with `npm run dev`. Day 2 exposes `GET /api/accounts`, `GET /api/ledger`, and `POST /api/transfers`.
 
 Useful checks:
 
@@ -63,7 +63,7 @@ npm run test:integration
 
 ## Status
 
-Day 1 (KAN-5 / FR-1) adds the Next.js + PostgreSQL foundation, append-only double-entry ledger, derived CAD balances, and the accounts/ledger read APIs. Rail submission, the local simulator, webhooks, and demo UI land in later tickets.
+Day 1 (KAN-5 / FR-1) adds the Next.js + PostgreSQL foundation, append-only double-entry ledger, derived CAD balances, and the accounts/ledger read APIs. Day 2 (KAN-6 / FR-2, FR-3) adds the `RailGateway` port, `LocalCanadianRailSimulator`, Canadian EFT and Book origination, and `Idempotency-Key` enforcement. Interac, signed webhooks, and demo UI land in later tickets.
 
 ## License
 
