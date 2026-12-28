@@ -1,0 +1,33 @@
+---
+description: CAD money, double-entry ledger, and idempotency invariants
+globs:
+alwaysApply: true
+---
+
+# Double-entry ledger
+
+## Money
+- Store and compute every amount as integer CAD cents (amountCents: number, safe integer, > 0 for transfers). currency is always CAD.
+- Persist CAD cents as PostgreSQL BIGINT through Drizzle drizzle-orm/pg-core bigint columns.
+- Never use floats, parseFloat, toFixed for math, or REAL/FLOAT/DOUBLE PRECISION columns. Format dollars only at the UI edge.
+
+## Double-entry ledger
+- ledger_transactions and ledger_entries are append-only. Never UPDATE or DELETE them; correct mistakes with new reversal transactions.
+- Every ledger transaction balances within each layer: sum(debits) === sum(credits) for posted, pending_out, and pending_in.
+- Build entries only through the domain ledger builders, and write the transaction and its entries in one DB transaction.
+- No balance column anywhere. Derive balances from ledger_entries:
+  - postedCents = posted credits - posted debits
+  - pendingOutCents = pending_out debits - pending_out credits
+  - pendingInCents = pending_in credits - pending_in debits
+  - availableCents = postedCents - pendingOutCents
+- Outgoing EFT credits and Interac credits reduce availableCents immediately through a pending_out hold.
+- Incoming EFT debits never increase availableCents until completed.
+- CPA returns and Interac declined, expired, or cancelled outcomes release the hold while pending; an EFT return after completion posts compensating reversal entries.
+
+## Idempotency
+- POST /api/transfers requires an Idempotency-Key header (1-180 chars); a missing key returns 400.
+- Reserve the key with a unique insert before any ledger write or rail submission.
+- Same key + same request hash: return the stored response, with no new ledger entries and no new simulator submission.
+- Same key + different request hash: return 409 IDEMPOTENCY_KEY_REUSED.
+- Pass the same Idempotency-Key to RailGateway.submit.
+- UNIQUE (transfer_id, kind) on ledger_transactions prevents posting the same hold, settlement, or reversal twice.

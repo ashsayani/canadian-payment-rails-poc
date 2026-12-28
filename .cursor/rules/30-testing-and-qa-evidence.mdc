@@ -1,0 +1,28 @@
+---
+description: Testing, independent QA, and acceptance-criteria traceability
+globs:
+alwaysApply: true
+---
+
+# Testing and QA evidence
+
+## Tests the implementing agent writes
+- Unit tests for money guards, ledger builders, balance derivation, EFT/Interac/Book validators, webhook signatures, and the state-transition matrix.
+- Integration tests for POST /api/transfers (each rail, each validation failure), idempotent replays, cancel, and webhook processing driven by the local simulator.
+- Playwright E2E for the FR-5 views: accounts overview, send form, transfer status feed, ledger explorer, and Demo Controls.
+- Name tests with the acceptance criterion they prove, for example "AC-3.2 duplicate Idempotency-Key returns original transfer".
+
+## Independent QA agent (fresh context)
+- Read only the Jira ticket acceptance criteria, docs/PRD.md, docs/SPEC.md, and the PR branch.
+- Map every acceptance criterion to at least one named integration or Playwright test; add missing tests on the PR branch.
+- Run adversarial cases: duplicate Idempotency-Key (same and different body), concurrent identical requests, duplicate webhook deliveries, returned before completed, completed after returned, webhook before rail reference saved, invalid X-Signature, bad ca_cpa routing, missing or non-3-digit CPA transaction code, CPA returns 901/902/903, Interac debit, Interac declined/expired/cancelled, book to the same account, insufficient funds.
+- After every scenario, assert ledger invariants: zero-sum per transaction and layer, and derived CAD balances match expectations.
+
+## Traceability table (post on the PR and the Jira ticket)
+| AC | FR | Test | Result | Evidence |
+| --- | --- | --- | --- | --- |
+| AC-x.y | FR-n | test name | Pass/Fail | API output, DB assertion, or Playwright screenshot/trace |
+
+- Any acceptance criterion without a passing test blocks QA sign-off.
+- CI (.github/workflows/ci.yml) runs typecheck, unit, integration, and Playwright E2E against the local simulator and a Postgres service container as a required merge gate, with no external payment services.
+- A human reviews the traceability table and evidence before merge.

@@ -1,0 +1,32 @@
+---
+description: Architecture, repository boundaries, and clean-room rules for the Canadian Payment Rails POC
+globs:
+alwaysApply: true
+---
+
+# Architecture and repo
+
+## Clean-room boundary
+- This is a public, clean-room repository. Never add Neo Financial code, schemas, credentials, internal service names, or internal terminology to code, docs, tests, fixtures, commit messages, or Jira text.
+- Never commit secrets. Keep .env* out of git and document variables in .env.example with empty values (DATABASE_URL, RAIL_WEBHOOK_SECRET, DEMO_CONTROLS_ENABLED, simulator delays).
+
+## Database
+- V1 uses PostgreSQL. Define tables with Drizzle ORM from drizzle-orm/pg-core.
+- Persist CAD cents as PostgreSQL BIGINT.
+- Local development runs PostgreSQL with Docker Compose. CI uses a Postgres service container.
+
+## Layers
+- src/domain/: pure TypeScript. No imports from next, react, the database driver, or HTTP clients.
+- src/services/: orchestration (transfers, webhooks, queries). Depends on ports in src/services/ports.ts only.
+- src/infra/: Drizzle pg-core repositories and LocalCanadianRailSimulator implement those ports.
+- Rails are reached only through the RailGateway port, so a real Canadian payment provider can be added later without changing domain or services.
+- src/app/api/: thin route handlers that parse input, call a service, and map typed domain errors to HTTP responses.
+- src/app/ pages: UI only, including the Demo Controls panel. Never write ledger tables directly.
+
+## V1 dependencies
+- V1 runs fully locally in CAD with the local rail simulator. Do not add external payment sandbox accounts, provider SDKs, or provider API keys.
+
+## Checks before opening a PR
+- A search for Next.js imports (next, next/...) in src/domain and src/services returns nothing.
+- Typecheck, unit, integration, and Playwright E2E pass locally.
+- Every Jira acceptance criterion touched by the change has a named test.
