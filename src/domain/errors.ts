@@ -51,3 +51,52 @@ export class ValidationFailedError extends DomainError {
     this.name = "ValidationFailedError";
   }
 }
+
+export class IdempotencyKeyRequiredError extends DomainError {
+  constructor(message = "Idempotency-Key header is required") {
+    super("IDEMPOTENCY_KEY_REQUIRED", message, 400);
+    this.name = "IdempotencyKeyRequiredError";
+  }
+}
+
+export class InvalidRoutingNumberError extends DomainError {
+  constructor(message = "ca_cpa routing is 0 + institution(3) + transit(5)") {
+    super("INVALID_ROUTING_NUMBER", message, 400);
+    this.name = "InvalidRoutingNumberError";
+  }
+}
+
+export class CpaTransactionCodeRequiredError extends DomainError {
+  constructor(message = "CPA transaction code is required and must be 3 digits") {
+    super("CPA_TRANSACTION_CODE_REQUIRED", message, 400);
+    this.name = "CpaTransactionCodeRequiredError";
+  }
+}
+
+export class InsufficientFundsError extends DomainError {
+  constructor(message = "available balance is below the outgoing amount") {
+    super("INSUFFICIENT_FUNDS", message, 422);
+    this.name = "InsufficientFundsError";
+  }
+}
+
+export class IdempotencyKeyReusedError extends DomainError {
+  constructor(message = "Idempotency-Key was reused with a different request body") {
+    super("IDEMPOTENCY_KEY_REUSED", message, 409);
+    this.name = "IdempotencyKeyReusedError";
+  }
+}
+
+export class IdempotencyKeyInProgressError extends DomainError {
+  constructor(message = "Idempotency-Key is already in progress") {
+    super("IDEMPOTENCY_KEY_IN_PROGRESS", message, 409);
+    this.name = "IdempotencyKeyInProgressError";
+  }
+}
+
+export class RailSubmitFailedError extends DomainError {
+  constructor(message = "rail simulator rejected the submission") {
+    super("RAIL_SUBMIT_FAILED", message, 502);
+    this.name = "RailSubmitFailedError";
+  }
+}

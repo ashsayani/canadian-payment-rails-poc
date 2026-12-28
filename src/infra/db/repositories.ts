@@ -8,13 +8,18 @@ import {
 import type {
   AccountRecord,
   AccountRepository,
+  IdempotencyRecord,
+  IdempotencyRepository,
   LedgerListFilters,
   LedgerRepository,
   LedgerTransactionRecord,
+  TransferPatch,
+  TransferRecord,
+  TransferRepository,
 } from "../../services/ports";
 import type { Database } from "./client";
 import { newId } from "./ids";
-import { accounts, ledgerEntries, ledgerTransactions } from "./schema";
+import { accounts, idempotencyKeys, ledgerEntries, ledgerTransactions, transfers } from "./schema";
 
 function toAccount(row: typeof accounts.$inferSelect): AccountRecord {
   return {
@@ -185,5 +190,171 @@ export class DrizzleLedgerRepository implements LedgerRepository {
   async countEntries(): Promise<number> {
     const rows = await this.db.select({ count: sql<number>`count(*)::int` }).from(ledgerEntries);
     return rows[0]?.count ?? 0;
+  }
+}
+
+function toTransfer(row: typeof transfers.$inferSelect): TransferRecord {
+  return {
+    id: row.id,
+    rail: row.rail as TransferRecord["rail"],
+    direction: row.direction as TransferRecord["direction"],
+    amountCents: row.amountCents,
+    currency: assertCad(row.currency),
+    sourceAccountId: row.sourceAccountId,
+    destinationAccountId: row.destinationAccountId,
+    counterpartyName: row.counterpartyName,
+    counterpartyRouting: row.counterpartyRouting,
+    counterpartyAccount: row.counterpartyAccount,
+    counterpartyEmail: row.counterpartyEmail,
+    counterpartyPhone: row.counterpartyPhone,
+    cpaTransactionCode: row.cpaTransactionCode,
+    interacDeliveryMode: row.interacDeliveryMode,
+    status: row.status as TransferRecord["status"],
+    returnCode: row.returnCode,
+    railReference: row.railReference,
+    failureReason: row.failureReason,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export class DrizzleTransferRepository implements TransferRepository {
+  constructor(private readonly db: Database) {}
+
+  async insert(transfer: TransferRecord): Promise<TransferRecord> {
+    await this.db.insert(transfers).values({
+      id: transfer.id,
+      rail: transfer.rail,
+      direction: transfer.direction,
+      amountCents: transfer.amountCents,
+      currency: transfer.currency,
+      sourceAccountId: transfer.sourceAccountId,
+      destinationAccountId: transfer.destinationAccountId,
+      counterpartyName: transfer.counterpartyName,
+      counterpartyRouting: transfer.counterpartyRouting,
+      counterpartyAccount: transfer.counterpartyAccount,
+      counterpartyEmail: transfer.counterpartyEmail,
+      counterpartyPhone: transfer.counterpartyPhone,
+      cpaTransactionCode: transfer.cpaTransactionCode,
+      interacDeliveryMode: transfer.interacDeliveryMode,
+      status: transfer.status,
+      returnCode: transfer.returnCode,
+      railReference: transfer.railReference,
+      failureReason: transfer.failureReason,
+      createdAt: transfer.createdAt,
+      updatedAt: transfer.updatedAt,
+    });
+    return transfer;
+  }
+
+  async update(id: string, patch: TransferPatch): Promise<TransferRecord> {
+    const values: {
+      updatedAt: Date;
+      status?: TransferRecord["status"];
+      railReference?: string | null;
+      failureReason?: string | null;
+    } = { updatedAt: patch.updatedAt };
+    if (patch.status !== undefined) {
+      values.status = patch.status;
+    }
+    if (patch.railReference !== undefined) {
+      values.railReference = patch.railReference;
+    }
+    if (patch.failureReason !== undefined) {
+      values.failureReason = patch.failureReason;
+    }
+    await this.db.update(transfers).set(values).where(eq(transfers.id, id));
+    const updated = await this.getById(id);
+    if (!updated) {
+      throw new Error(`transfer ${id} was not found after update`);
+    }
+    return updated;
+  }
+
+  async getById(id: string): Promise<TransferRecord | null> {
+    const rows = await this.db.select().from(transfers).where(eq(transfers.id, id)).limit(1);
+    const row = rows[0];
+    return row ? toTransfer(row) : null;
+  }
+
+  async count(): Promise<number> {
+    const rows = await this.db.select({ count: sql<number>`count(*)::int` }).from(transfers);
+    return rows[0]?.count ?? 0;
+  }
+}
+
+function toIdempotency(row: typeof idempotencyKeys.$inferSelect): IdempotencyRecord {
+  return {
+    key: row.key,
+    requestHash: row.requestHash,
+    state: row.state as IdempotencyRecord["state"],
+    transferId: row.transferId,
+    responseStatus: row.responseStatus,
+    responseBody: row.responseBody,
+    createdAt: row.createdAt,
+  };
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  let current: unknown = error;
+  while (current && typeof current === "object") {
+    if ("code" in current && (current as { code?: string }).code === "23505") {
+      return true;
+    }
+    current = "cause" in current ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
+export class DrizzleIdempotencyRepository implements IdempotencyRepository {
+  constructor(private readonly db: Database) {}
+
+  async tryReserve(key: string, requestHash: string, createdAt: Date): Promise<IdempotencyRecord | null> {
+    try {
+      await this.db.insert(idempotencyKeys).values({
+        key,
+        requestHash,
+        state: "in_progress",
+        transferId: null,
+        responseStatus: null,
+        responseBody: null,
+        createdAt,
+      });
+      return null;
+    } catch (error) {
+      if (!isUniqueViolation(error)) {
+        throw error;
+      }
+      const existing = await this.get(key);
+      if (!existing) {
+        throw error;
+      }
+      return existing;
+    }
+  }
+
+  async get(key: string): Promise<IdempotencyRecord | null> {
+    const rows = await this.db.select().from(idempotencyKeys).where(eq(idempotencyKeys.key, key)).limit(1);
+    const row = rows[0];
+    return row ? toIdempotency(row) : null;
+  }
+
+  async complete(
+    key: string,
+    input: {
+      transferId: string | null;
+      responseStatus: number;
+      responseBody: string;
+    },
+  ): Promise<void> {
+    await this.db
+      .update(idempotencyKeys)
+      .set({
+        state: "completed",
+        transferId: input.transferId,
+        responseStatus: input.responseStatus,
+        responseBody: input.responseBody,
+      })
+      .where(eq(idempotencyKeys.key, key));
   }
 }
