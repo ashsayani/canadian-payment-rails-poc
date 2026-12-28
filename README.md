@@ -39,9 +39,31 @@ Implementation and verification stay on separate agents so no single agent grade
 4. **Automated PR review** — Diff review against `.cursor/rules` and Bugbot checks integer CAD cents, zero-sum ledger, idempotency, signed webhooks, framework-agnostic domain, and the clean-room boundary.
 5. **CI gate and human sign-off** — GitHub Actions runs typecheck, unit/integration tests, and Playwright E2E on the local simulator. A human reviewer checks the QA evidence before merge.
 
+## Local development
+
+1. Copy `.env.example` to `.env` and set `DATABASE_URL` (local Docker Compose uses `postgresql://rails:rails@localhost:5432/rails`).
+2. Start PostgreSQL: `docker compose up -d`.
+3. Install, migrate, and seed:
+
+```bash
+npm install
+npm run db:setup
+```
+
+4. Run the app with `npm run dev`. Day 1 exposes `GET /api/accounts` and `GET /api/ledger`.
+
+Useful checks:
+
+```bash
+npm run typecheck
+npm run lint
+npm run test:unit
+npm run test:integration
+```
+
 ## Status
 
-This repository currently holds the V1 PRD, technical spec, and Cursor rules. Application code, the CAD schema, and the Day 1 ledger land in subsequent tickets, starting with ledger implementation.
+Day 1 (KAN-5 / FR-1) adds the Next.js + PostgreSQL foundation, append-only double-entry ledger, derived CAD balances, and the accounts/ledger read APIs. Rail submission, the local simulator, webhooks, and demo UI land in later tickets.
 
 ## License
 

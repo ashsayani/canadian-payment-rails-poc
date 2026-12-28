@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: canadian-payment-rails-postgres
+    environment:
+      POSTGRES_USER: rails
+      POSTGRES_PASSWORD: rails
+      POSTGRES_DB: rails
+    ports:
+      - "5432:5432"
+    volumes:
+      - rails_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rails -d rails"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  rails_pgdata:
