@@ -86,12 +86,20 @@ export interface IdempotencyRecord {
   createdAt: Date;
 }
 
+export type InteracDeliveryMode = "autodeposit" | "security_question";
+
 export interface RailSubmitTransfer {
   id: string;
   rail: "eft" | "interac";
   direction: TransferDirection;
   amountCents: number;
   currency: "CAD";
+  deliveryMode?: InteracDeliveryMode;
+}
+
+export interface RailCancelTransfer {
+  transferId: string;
+  railReference: string | null;
 }
 
 export interface RailSubmitResult {
@@ -127,10 +135,34 @@ export interface LockedTransferPost {
   };
   transfer: TransferRecord;
   ledgerDraft: LedgerTransactionDraft;
+  idempotencyKey: string;
+}
+
+export interface LockedTransferCancel {
+  transferId: string;
+  lockAccountIds: string[];
+  ledgerDraft: LedgerTransactionDraft;
+  cancelledAt: Date;
+}
+
+export interface LockedTransferFail {
+  transferId: string;
+  lockAccountIds: string[];
+  ledgerDraft: LedgerTransactionDraft;
+  failedAt: Date;
+  failureReason: string;
+}
+
+export interface LockedOutcomeApply {
+  transferId: string;
+  lockAccountIds: string[];
 }
 
 export interface TransferPostingRepository {
   postLockedTransfer(input: LockedTransferPost): Promise<void>;
+  cancelLockedTransfer(input: LockedTransferCancel): Promise<TransferRecord>;
+  failLockedTransfer(input: LockedTransferFail): Promise<TransferRecord>;
+  lockTransferForOutcome(input: LockedOutcomeApply): Promise<TransferRecord>;
 }
 
 export interface IdempotencyRepository {
@@ -144,8 +176,12 @@ export interface IdempotencyRepository {
       responseBody: string;
     },
   ): Promise<void>;
+  tryAcquire(key: string): Promise<boolean>;
+  renew(key: string): Promise<boolean>;
+  release(key: string): Promise<void>;
 }
 
 export interface RailGateway {
   submit(transfer: RailSubmitTransfer, idempotencyKey: string): Promise<RailSubmitResult>;
+  cancel(transfer: RailCancelTransfer): Promise<void>;
 }

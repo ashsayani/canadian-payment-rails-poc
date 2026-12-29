@@ -11,7 +11,12 @@ import {
   assertCpaTransactionCode,
   assertEftAccountNumber,
 } from "./rails/eft";
-import { rejectInteracUntilDay3 } from "./rails/interac";
+import {
+  assertInteracContact,
+  assertInteracCredit,
+  assertInteracRejectsBankNumbers,
+  resolveInteracDeliveryMode,
+} from "./rails/interac";
 
 export const cents = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const caCpa = z.string().regex(/^0\d{8}$/, "ca_cpa routing is 0 + institution(3) + transit(5)");
@@ -87,6 +92,33 @@ function inspectEftFields(body: Record<string, unknown>): void {
   assertCpaTransactionCode(body.cpaTransactionCode);
 }
 
+function isBlankContact(value: unknown): boolean {
+  return value === undefined || value === null || value === "";
+}
+
+function normalizeInteracBody(body: Record<string, unknown>): Record<string, unknown> {
+  const counterparty = asRecord(body.counterparty);
+  if (!counterparty) {
+    return body;
+  }
+  const normalizedCounterparty = { ...counterparty };
+  if (isBlankContact(normalizedCounterparty.email)) {
+    delete normalizedCounterparty.email;
+  }
+  if (isBlankContact(normalizedCounterparty.mobile)) {
+    delete normalizedCounterparty.mobile;
+  }
+  return { ...body, counterparty: normalizedCounterparty };
+}
+
+function inspectInteracFields(body: Record<string, unknown>): void {
+  assertInteracCredit(body.direction);
+  const counterparty = asRecord(body.counterparty);
+  assertInteracRejectsBankNumbers(counterparty);
+  assertInteracContact(counterparty);
+  resolveInteracDeliveryMode(body.deliveryMode);
+}
+
 function mapZodError(error: z.ZodError, body: unknown): never {
   const record = asRecord(body);
   if (record?.rail === "eft") {
@@ -131,13 +163,15 @@ export function parseCreateTransferRequest(body: unknown): CreateTransferRequest
     inspectEftFields(record);
   }
 
-  if (record.rail === "interac") {
-    rejectInteracUntilDay3();
+  const normalized = record.rail === "interac" ? normalizeInteracBody(record) : record;
+
+  if (normalized.rail === "interac") {
+    inspectInteracFields(normalized);
   }
 
-  const parsed = createTransfer.safeParse(body);
+  const parsed = createTransfer.safeParse(normalized);
   if (!parsed.success) {
-    mapZodError(parsed.error, body);
+    mapZodError(parsed.error, normalized);
   }
 
   if (parsed.data.rail === "book") {

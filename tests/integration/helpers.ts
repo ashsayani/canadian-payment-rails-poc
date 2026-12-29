@@ -1,5 +1,6 @@
 import { GET as getAccounts } from "@/app/api/accounts/route";
 import { POST as postTransfer } from "@/app/api/transfers/route";
+import { POST as postCancel } from "@/app/api/transfers/[id]/cancel/route";
 import { deriveAccountBalances } from "@/domain/ledger";
 import { getPool } from "@/infra/db/client";
 
@@ -26,6 +27,19 @@ export async function postJson(
       body: typeof body === "string" ? body : JSON.stringify(body),
     }),
   );
+  return {
+    status: response.status,
+    headers: response.headers,
+    json: (await response.json()) as Record<string, unknown>,
+  };
+}
+
+export async function cancelTransfer(
+  transferId: string,
+): Promise<{ status: number; headers: Headers; json: Record<string, unknown> }> {
+  const response = await postCancel(new Request(`http://localhost/api/transfers/${transferId}/cancel`, { method: "POST" }), {
+    params: Promise.resolve({ id: transferId }),
+  });
   return {
     status: response.status,
     headers: response.headers,
@@ -120,6 +134,21 @@ export function eftCreditBody(overrides: Record<string, unknown> = {}): Record<s
       name: "Demo Vendor",
       routingNumber: "000494480",
       accountNumber: "0001007",
+    },
+    ...overrides,
+  };
+}
+
+export function interacCreditBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    rail: "interac",
+    direction: "credit",
+    amountCents: 3000,
+    currency: "CAD",
+    sourceAccountId: "acct_payroll",
+    counterparty: {
+      name: "Demo Recipient",
+      email: "recipient@example.com",
     },
     ...overrides,
   };

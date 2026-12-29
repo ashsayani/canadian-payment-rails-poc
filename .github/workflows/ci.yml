@@ -24,6 +24,9 @@ jobs:
           --health-retries 5
     env:
       DATABASE_URL: postgresql://rails:rails@localhost:5432/rails
+      SIM_INTERAC_AUTODEPOSIT_DELAY_MS: "0"
+      SIM_INTERAC_EXPIRY_MS: "0"
+      SIM_EFT_SETTLE_DELAY_MS: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -49,5 +52,17 @@ jobs:
       - name: Migrate database
         run: npm run db:migrate
 
+      - name: Seed database
+        run: npm run db:seed
+
       - name: Integration tests
         run: npm run test:integration
+
+      - name: Build
+        run: npm run build
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright E2E
+        run: npm run test:e2e

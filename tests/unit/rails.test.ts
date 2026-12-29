@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   CpaTransactionCodeRequiredError,
+  InteracContactRequiredError,
+  InteracDebitNotAllowedError,
   InvalidRoutingNumberError,
   ValidationFailedError,
 } from "@/domain/errors";
@@ -16,6 +18,12 @@ import {
   assertCpaTransactionCode,
   assertEftAccountNumber,
 } from "@/domain/rails/eft";
+import {
+  assertInteracContact,
+  assertInteracCredit,
+  assertInteracRejectsBankNumbers,
+  resolveInteracDeliveryMode,
+} from "@/domain/rails/interac";
 import { parseCreateTransferRequest } from "@/domain/transfer-request";
 
 const validEft = {
@@ -103,14 +111,93 @@ describe("AC-2.3 and AC-2.5 Zod transfer union", () => {
     ).toThrow(ValidationFailedError);
   });
 
-  it("rejects Interac origination until Day 3", () => {
+  it("AC-3.1 accepts a valid Interac credit and defaults deliveryMode to security_question", () => {
+    const parsed = parseCreateTransferRequest({
+      rail: "interac",
+      direction: "credit",
+      amountCents: 1000,
+      sourceAccountId: "acct_operating",
+      counterparty: { name: "Demo", email: "demo@example.com" },
+    });
+    expect(parsed.rail).toBe("interac");
+    if (parsed.rail === "interac") {
+      expect(parsed.deliveryMode).toBe("security_question");
+      expect(parsed.counterparty.email).toBe("demo@example.com");
+    }
+  });
+
+  it("AC-3.1 accepts a valid mobile when email is blank", () => {
+    const parsed = parseCreateTransferRequest({
+      rail: "interac",
+      direction: "credit",
+      amountCents: 1000,
+      sourceAccountId: "acct_operating",
+      counterparty: { name: "Demo", email: "", mobile: "4165550100" },
+    });
+    expect(parsed.rail).toBe("interac");
+    if (parsed.rail === "interac") {
+      expect(parsed.counterparty.mobile).toBe("4165550100");
+      expect(parsed.counterparty.email).toBeUndefined();
+    }
+  });
+});
+
+describe("AC-3.1 and AC-3.3 Interac validators", () => {
+  it("AC-3.1 accepts email and 10-digit mobile with or without +1", () => {
+    expect(assertInteracContact({ email: "payee@example.com" }).email).toBe("payee@example.com");
+    expect(assertInteracContact({ mobile: "4165550100" }).mobile).toBe("4165550100");
+    expect(assertInteracContact({ mobile: "+14165550100" }).mobile).toBe("+14165550100");
+  });
+
+  it("AC-3.2 defaults missing deliveryMode to security_question and accepts autodeposit", () => {
+    expect(resolveInteracDeliveryMode(undefined)).toBe("security_question");
+    expect(resolveInteracDeliveryMode("autodeposit")).toBe("autodeposit");
+    expect(() => resolveInteracDeliveryMode("sms")).toThrow(ValidationFailedError);
+  });
+
+  it("AC-3.3 maps Interac debit to INTERAC_DEBIT_NOT_ALLOWED", () => {
+    expect(() => assertInteracCredit("debit")).toThrow(InteracDebitNotAllowedError);
+    expect(() =>
+      parseCreateTransferRequest({
+        rail: "interac",
+        direction: "debit",
+        amountCents: 1000,
+        sourceAccountId: "acct_operating",
+        counterparty: { name: "Demo", email: "demo@example.com" },
+      }),
+    ).toThrow(InteracDebitNotAllowedError);
+  });
+
+  it("AC-3.3 maps missing or invalid Interac contact to INTERAC_CONTACT_REQUIRED", () => {
+    expect(() => assertInteracContact({})).toThrow(InteracContactRequiredError);
+    expect(() => assertInteracContact({ email: "not-an-email" })).toThrow(InteracContactRequiredError);
+    expect(() => assertInteracContact({ mobile: "416555010" })).toThrow(InteracContactRequiredError);
     expect(() =>
       parseCreateTransferRequest({
         rail: "interac",
         direction: "credit",
         amountCents: 1000,
         sourceAccountId: "acct_operating",
-        counterparty: { name: "Demo", email: "demo@example.com" },
+        counterparty: { name: "Demo" },
+      }),
+    ).toThrow(InteracContactRequiredError);
+  });
+
+  it("AC-3.3 rejects Interac routing or account numbers with VALIDATION_FAILED", () => {
+    expect(() =>
+      assertInteracRejectsBankNumbers({ name: "Demo", email: "demo@example.com", routingNumber: "000494480" }),
+    ).toThrow(ValidationFailedError);
+    expect(() =>
+      parseCreateTransferRequest({
+        rail: "interac",
+        direction: "credit",
+        amountCents: 1000,
+        sourceAccountId: "acct_operating",
+        counterparty: {
+          name: "Demo",
+          email: "demo@example.com",
+          accountNumber: "0001007",
+        },
       }),
     ).toThrow(ValidationFailedError);
   });

@@ -145,6 +145,8 @@ export const idempotencyKeys = pgTable(
     transferId: text("transfer_id").references(() => transfers.id),
     responseStatus: integer("response_status"),
     responseBody: text("response_body"),
+    leaseToken: text("lease_token"),
+    leaseExpiresAt: timestamptz("lease_expires_at"),
     createdAt: timestamptz("created_at").notNull(),
   },
   (table) => [

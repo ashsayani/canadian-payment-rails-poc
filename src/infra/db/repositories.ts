@@ -1,5 +1,11 @@
-import { and, asc, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
-import { AccountNotFoundError, InsufficientFundsError } from "../../domain/errors";
+import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import {
+  AccountNotFoundError,
+  InsufficientFundsError,
+  TransferNotFoundError,
+  TransferNotPendingError,
+  ValidationFailedError,
+} from "../../domain/errors";
 import { assertCad } from "../../domain/money";
 import {
   buildLedgerTransaction,
@@ -15,6 +21,9 @@ import type {
   LedgerListFilters,
   LedgerRepository,
   LedgerTransactionRecord,
+  LockedOutcomeApply,
+  LockedTransferCancel,
+  LockedTransferFail,
   LockedTransferPost,
   TransferPatch,
   TransferPostingRepository,
@@ -304,6 +313,19 @@ export class DrizzleTransferPostingRepository implements TransferPostingReposito
         }
       }
 
+      const existingTransfer = await tx
+        .select({ id: transfers.id })
+        .from(transfers)
+        .where(eq(transfers.id, input.transfer.id))
+        .limit(1);
+      if (existingTransfer[0]) {
+        await tx
+          .update(idempotencyKeys)
+          .set({ transferId: input.transfer.id })
+          .where(and(eq(idempotencyKeys.key, input.idempotencyKey), eq(idempotencyKeys.state, "in_progress")));
+        return;
+      }
+
       if (input.fundsCheck) {
         const entryRows = await tx
           .select()
@@ -357,6 +379,192 @@ export class DrizzleTransferPostingRepository implements TransferPostingReposito
           createdAt,
         })),
       );
+
+      await tx
+        .update(idempotencyKeys)
+        .set({ transferId: input.transfer.id })
+        .where(and(eq(idempotencyKeys.key, input.idempotencyKey), eq(idempotencyKeys.state, "in_progress")));
+    });
+  }
+
+  async cancelLockedTransfer(input: LockedTransferCancel): Promise<TransferRecord> {
+    const validated = buildLedgerTransaction(input.ledgerDraft);
+    const lockIds = [...new Set(input.lockAccountIds)].sort();
+    const transactionId = newId("ltx");
+    const createdAt = input.cancelledAt;
+
+    return this.db.transaction(async (tx) => {
+      for (const accountId of lockIds) {
+        const locked = await tx.execute(sql`SELECT id FROM accounts WHERE id = ${accountId} FOR UPDATE`);
+        if (locked.rows.length === 0) {
+          throw new AccountNotFoundError(accountId);
+        }
+      }
+
+      const lockedTransfer = await tx.execute(
+        sql`SELECT id, rail, status, source_account_id FROM transfers WHERE id = ${input.transferId} FOR UPDATE`,
+      );
+      const row = lockedTransfer.rows[0] as
+        | { id: string; rail: string; status: string; source_account_id: string }
+        | undefined;
+      if (!row) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+      if (row.rail !== "interac") {
+        throw new ValidationFailedError("only pending Interac transfers can be cancelled");
+      }
+      if (row.status !== "pending") {
+        throw new TransferNotPendingError();
+      }
+
+      const existingRelease = await tx
+        .select({ id: ledgerTransactions.id })
+        .from(ledgerTransactions)
+        .where(
+          and(eq(ledgerTransactions.transferId, input.transferId), eq(ledgerTransactions.kind, "hold_release")),
+        )
+        .limit(1);
+
+      if (!existingRelease[0]) {
+        await tx.insert(ledgerTransactions).values({
+          id: transactionId,
+          transferId: validated.transferId,
+          kind: validated.kind,
+          description: validated.description,
+          createdAt,
+        });
+        await tx.insert(ledgerEntries).values(
+          validated.entries.map((entry) => ({
+            id: newId("le"),
+            ledgerTransactionId: transactionId,
+            accountId: entry.accountId,
+            direction: entry.direction,
+            layer: entry.layer,
+            amountCents: entry.amountCents,
+            currency: entry.currency,
+            createdAt,
+          })),
+        );
+      }
+
+      const cancelledRows = await tx
+        .update(transfers)
+        .set({ status: "cancelled", updatedAt: createdAt })
+        .where(and(eq(transfers.id, input.transferId), eq(transfers.status, "pending")))
+        .returning({ id: transfers.id });
+      if (cancelledRows.length === 0) {
+        throw new TransferNotPendingError();
+      }
+
+      const updated = await tx.select().from(transfers).where(eq(transfers.id, input.transferId)).limit(1);
+      const cancelled = updated[0];
+      if (!cancelled) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+      return toTransfer(cancelled);
+    });
+  }
+
+  async failLockedTransfer(input: LockedTransferFail): Promise<TransferRecord> {
+    const validated = buildLedgerTransaction(input.ledgerDraft);
+    const lockIds = [...new Set(input.lockAccountIds)].sort();
+    const transactionId = newId("ltx");
+    const createdAt = input.failedAt;
+
+    return this.db.transaction(async (tx) => {
+      for (const accountId of lockIds) {
+        const locked = await tx.execute(sql`SELECT id FROM accounts WHERE id = ${accountId} FOR UPDATE`);
+        if (locked.rows.length === 0) {
+          throw new AccountNotFoundError(accountId);
+        }
+      }
+
+      const lockedTransfer = await tx.execute(
+        sql`SELECT id, status, rail_reference FROM transfers WHERE id = ${input.transferId} FOR UPDATE`,
+      );
+      const row = lockedTransfer.rows[0] as
+        | { id: string; status: string; rail_reference: string | null }
+        | undefined;
+      if (!row) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+      if (row.status !== "pending" || row.rail_reference) {
+        const current = await tx.select().from(transfers).where(eq(transfers.id, input.transferId)).limit(1);
+        if (!current[0]) {
+          throw new TransferNotFoundError(input.transferId);
+        }
+        return toTransfer(current[0]);
+      }
+
+      const existingRelease = await tx
+        .select({ id: ledgerTransactions.id })
+        .from(ledgerTransactions)
+        .where(
+          and(eq(ledgerTransactions.transferId, input.transferId), eq(ledgerTransactions.kind, "hold_release")),
+        )
+        .limit(1);
+
+      if (!existingRelease[0]) {
+        await tx.insert(ledgerTransactions).values({
+          id: transactionId,
+          transferId: validated.transferId,
+          kind: validated.kind,
+          description: validated.description,
+          createdAt,
+        });
+        await tx.insert(ledgerEntries).values(
+          validated.entries.map((entry) => ({
+            id: newId("le"),
+            ledgerTransactionId: transactionId,
+            accountId: entry.accountId,
+            direction: entry.direction,
+            layer: entry.layer,
+            amountCents: entry.amountCents,
+            currency: entry.currency,
+            createdAt,
+          })),
+        );
+      }
+
+      await tx
+        .update(transfers)
+        .set({
+          status: "failed",
+          failureReason: input.failureReason,
+          updatedAt: createdAt,
+        })
+        .where(and(eq(transfers.id, input.transferId), eq(transfers.status, "pending")));
+
+      const updated = await tx.select().from(transfers).where(eq(transfers.id, input.transferId)).limit(1);
+      if (!updated[0]) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+      return toTransfer(updated[0]);
+    });
+  }
+
+  async lockTransferForOutcome(input: LockedOutcomeApply): Promise<TransferRecord> {
+    const lockIds = [...new Set(input.lockAccountIds)].sort();
+    return this.db.transaction(async (tx) => {
+      for (const accountId of lockIds) {
+        const locked = await tx.execute(sql`SELECT id FROM accounts WHERE id = ${accountId} FOR UPDATE`);
+        if (locked.rows.length === 0) {
+          throw new AccountNotFoundError(accountId);
+        }
+      }
+
+      const lockedTransfer = await tx.execute(
+        sql`SELECT id FROM transfers WHERE id = ${input.transferId} FOR UPDATE`,
+      );
+      if (lockedTransfer.rows.length === 0) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+
+      const current = await tx.select().from(transfers).where(eq(transfers.id, input.transferId)).limit(1);
+      if (!current[0]) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+      return toTransfer(current[0]);
     });
   }
 }
@@ -373,6 +581,8 @@ function toIdempotency(row: typeof idempotencyKeys.$inferSelect): IdempotencyRec
   };
 }
 
+const IDEMPOTENCY_LEASE_MS = 30_000;
+
 function isUniqueViolation(error: unknown): boolean {
   let current: unknown = error;
   while (current && typeof current === "object") {
@@ -385,6 +595,8 @@ function isUniqueViolation(error: unknown): boolean {
 }
 
 export class DrizzleIdempotencyRepository implements IdempotencyRepository {
+  private leaseToken: string | null = null;
+
   constructor(private readonly db: Database) {}
 
   async tryReserve(key: string, requestHash: string, createdAt: Date): Promise<IdempotencyRecord | null> {
@@ -433,6 +645,57 @@ export class DrizzleIdempotencyRepository implements IdempotencyRepository {
         responseStatus: input.responseStatus,
         responseBody: input.responseBody,
       })
-      .where(eq(idempotencyKeys.key, key));
+      .where(and(eq(idempotencyKeys.key, key), eq(idempotencyKeys.state, "in_progress")));
+  }
+
+  async tryAcquire(key: string): Promise<boolean> {
+    const token = this.leaseToken ?? crypto.randomUUID();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + IDEMPOTENCY_LEASE_MS);
+    const updated = await this.db
+      .update(idempotencyKeys)
+      .set({ leaseToken: token, leaseExpiresAt: expiresAt })
+      .where(
+        and(
+          eq(idempotencyKeys.key, key),
+          or(
+            isNull(idempotencyKeys.leaseToken),
+            lt(idempotencyKeys.leaseExpiresAt, now),
+            eq(idempotencyKeys.leaseToken, token),
+          ),
+        ),
+      )
+      .returning({ key: idempotencyKeys.key });
+    if (!updated[0]) {
+      return false;
+    }
+    this.leaseToken = token;
+    return true;
+  }
+
+  async renew(key: string): Promise<boolean> {
+    const token = this.leaseToken;
+    if (!token) {
+      return false;
+    }
+    const expiresAt = new Date(Date.now() + IDEMPOTENCY_LEASE_MS);
+    const updated = await this.db
+      .update(idempotencyKeys)
+      .set({ leaseExpiresAt: expiresAt })
+      .where(and(eq(idempotencyKeys.key, key), eq(idempotencyKeys.leaseToken, token)))
+      .returning({ key: idempotencyKeys.key });
+    return Boolean(updated[0]) && this.leaseToken === token;
+  }
+
+  async release(key: string): Promise<void> {
+    if (!this.leaseToken) {
+      return;
+    }
+    const token = this.leaseToken;
+    this.leaseToken = null;
+    await this.db
+      .update(idempotencyKeys)
+      .set({ leaseToken: null, leaseExpiresAt: null })
+      .where(and(eq(idempotencyKeys.key, key), eq(idempotencyKeys.leaseToken, token)));
   }
 }

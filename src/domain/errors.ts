@@ -100,3 +100,45 @@ export class RailSubmitFailedError extends DomainError {
     this.name = "RailSubmitFailedError";
   }
 }
+
+export class InteracDebitNotAllowedError extends DomainError {
+  constructor(message = "Interac transfers must be credits") {
+    super("INTERAC_DEBIT_NOT_ALLOWED", message, 400);
+    this.name = "InteracDebitNotAllowedError";
+  }
+}
+
+export class InteracContactRequiredError extends DomainError {
+  constructor(message = "Interac transfers require a valid email or mobile number") {
+    super("INTERAC_CONTACT_REQUIRED", message, 400);
+    this.name = "InteracContactRequiredError";
+  }
+}
+
+export class TransferNotFoundError extends DomainError {
+  constructor(transferId: string) {
+    super("TRANSFER_NOT_FOUND", `Transfer ${transferId} was not found`, 404);
+    this.name = "TransferNotFoundError";
+  }
+}
+
+export class TransferNotPendingError extends DomainError {
+  constructor(message = "transfer is no longer pending") {
+    super("TRANSFER_NOT_PENDING", message, 409);
+    this.name = "TransferNotPendingError";
+  }
+}
+
+export class CancelNotSupportedForRailError extends DomainError {
+  constructor(rail: string) {
+    super("CANCEL_NOT_SUPPORTED_FOR_RAIL", `cancel is not supported for ${rail} transfers`, 409);
+    this.name = "CancelNotSupportedForRailError";
+  }
+}
+
+export class RailReferencePersistError extends DomainError {
+  constructor(message = "failed to persist rail reference after simulator submission") {
+    super("RAIL_REFERENCE_PERSIST_FAILED", message, 500);
+    this.name = "RailReferencePersistError";
+  }
+}

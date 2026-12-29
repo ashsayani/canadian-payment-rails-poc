@@ -50,7 +50,7 @@ npm install
 npm run db:setup
 ```
 
-4. Run the app with `npm run dev`. Day 2 exposes `GET /api/accounts`, `GET /api/ledger`, and `POST /api/transfers`.
+4. Run the app with `npm run dev`. Day 3 exposes `GET /api/accounts`, `GET /api/ledger`, `POST /api/transfers`, and `POST /api/transfers/:id/cancel`.
 
 Useful checks:
 
@@ -59,11 +59,15 @@ npm run typecheck
 npm run lint
 npm run test:unit
 npm run test:integration
+npm run build
+npm run test:e2e
 ```
+
+Unset simulator delay variables use non-zero defaults: `SIM_EFT_SETTLE_DELAY_MS=5000`, `SIM_INTERAC_AUTODEPOSIT_DELAY_MS=5000`, and `SIM_INTERAC_EXPIRY_MS=300000`. Tests set the Interac delays to `0`.
 
 ## Status
 
-Day 1 (KAN-5 / FR-1) adds the Next.js + PostgreSQL foundation, append-only double-entry ledger, derived CAD balances, and the accounts/ledger read APIs. Day 2 (KAN-6 / FR-2, FR-3) adds the `RailGateway` port, `LocalCanadianRailSimulator`, Canadian EFT and Book origination, and `Idempotency-Key` enforcement. Interac, signed webhooks, and demo UI land in later tickets.
+Day 1 (KAN-5 / FR-1) adds the Next.js + PostgreSQL foundation, append-only double-entry ledger, derived CAD balances, and the accounts/ledger read APIs. Day 2 (KAN-6 / FR-2, FR-3) adds the `RailGateway` port, `LocalCanadianRailSimulator`, Canadian EFT and Book origination, and `Idempotency-Key` enforcement. Day 3 (KAN-7 / FR-2, FR-3) adds Interac e-Transfer credit origination by email or mobile, Autodeposit vs. security-question delivery, and cancel of a pending Interac transfer. Signed webhooks and demo UI land in later tickets.
 
 ## License
 
