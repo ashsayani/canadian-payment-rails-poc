@@ -223,11 +223,6 @@ export class TransferService {
       }
     }
 
-    const recovered = await this.recoverInProgress(key);
-    if (recovered) {
-      return recovered;
-    }
-
     throw new IdempotencyKeyInProgressError();
   }
 
@@ -430,8 +425,6 @@ export class TransferService {
         description: `Interac credit hold ${transfer.id}`,
       }),
     });
-    await this.attachTransferOrThrow(idempotencyKey, transfer.id);
-
     let submitted;
     try {
       submitted = await this.deps.rails.submit(
@@ -446,11 +439,13 @@ export class TransferService {
         idempotencyKey,
       );
     } catch (error) {
-      const current = await this.deps.transfers.getById(transfer.id);
-      if (current?.railReference) {
-        return { httpStatus: 201, body: serializeTransfer(current), replayed: false };
+      const released = await this.releaseFailedInterac(transfer, error);
+      if (!released) {
+        const current = await this.deps.transfers.getById(transfer.id);
+        if (current?.railReference) {
+          return { httpStatus: 201, body: serializeTransfer(current), replayed: false };
+        }
       }
-      await this.releaseFailedInterac(transfer, error);
       throw new RailSubmitFailedError();
     }
 
@@ -508,21 +503,6 @@ export class TransferService {
     return { httpStatus: 201, body: serializeTransfer(transfer), replayed: false };
   }
 
-  private async attachTransferOrThrow(key: string, transferId: string): Promise<void> {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        await this.deps.idempotency.attachTransfer(key, transferId);
-        return;
-      } catch {
-        const current = await this.deps.idempotency.get(key);
-        if (current?.transferId === transferId) {
-          return;
-        }
-      }
-    }
-    throw new RailReferencePersistError("failed to attach transfer to Idempotency-Key");
-  }
-
   private async persistRailReference(transfer: TransferRecord, railReference: string): Promise<TransferRecord> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
@@ -556,82 +536,9 @@ export class TransferService {
     throw new RailReferencePersistError();
   }
 
-  private async recoverInProgress(key: string): Promise<TransferCommandResult | null> {
-    const record = await this.deps.idempotency.get(key);
-    if (!record || record.state !== "in_progress" || !record.transferId) {
-      return null;
-    }
-    const transfer = await this.deps.transfers.getById(record.transferId);
-    if (!transfer || transfer.rail !== "interac") {
-      return null;
-    }
-
-    if (transfer.status !== "pending") {
-      const result = {
-        httpStatus: transfer.status === "failed" ? 502 : 201,
-        body:
-          transfer.status === "failed"
-            ? { error: { code: "RAIL_SUBMIT_FAILED", message: "rail simulator rejected the submission" } }
-            : serializeTransfer(transfer),
-        replayed: true,
-      };
-      await this.deps.idempotency.complete(key, {
-        transferId: transfer.id,
-        responseStatus: result.httpStatus,
-        responseBody: JSON.stringify(result.body),
-      });
-      return result;
-    }
-
-    let railReference = transfer.railReference;
-    if (!railReference) {
-      try {
-        const submitted = await this.deps.rails.submit(
-          {
-            id: transfer.id,
-            rail: "interac",
-            direction: "credit",
-            amountCents: transfer.amountCents,
-            currency: "CAD",
-            deliveryMode:
-              transfer.interacDeliveryMode === "autodeposit" ? "autodeposit" : "security_question",
-          },
-          key,
-        );
-        railReference = submitted.railReference;
-      } catch (error) {
-        await this.releaseFailedInterac(transfer, error);
-        const result = {
-          httpStatus: 502,
-          body: { error: { code: "RAIL_SUBMIT_FAILED", message: "rail simulator rejected the submission" } },
-          replayed: true,
-        };
-        await this.deps.idempotency.complete(key, {
-          transferId: transfer.id,
-          responseStatus: result.httpStatus,
-          responseBody: JSON.stringify(result.body),
-        });
-        return result;
-      }
-    }
-
-    const persisted = await this.persistRailReference(transfer, railReference);
-    const result = { httpStatus: 201, body: serializeTransfer(persisted), replayed: true };
-    await this.deps.idempotency.complete(key, {
-      transferId: persisted.id,
-      responseStatus: result.httpStatus,
-      responseBody: JSON.stringify(result.body),
-    });
-    return result;
-  }
-
-  private async releaseFailedInterac(transfer: TransferRecord, cause: unknown): Promise<void> {
-    const current = await this.deps.transfers.getById(transfer.id);
-    if (current?.railReference) {
-      return;
-    }
+  private async releaseFailedInterac(transfer: TransferRecord, cause: unknown): Promise<boolean> {
     const reason = cause instanceof Error ? cause.message : "rail submit failed";
-    await this.deps.posting.failLockedTransfer({
+    const failed = await this.deps.posting.failLockedTransfer({
       transferId: transfer.id,
       lockAccountIds: [transfer.sourceAccountId],
       failedAt: this.now(),
@@ -644,10 +551,14 @@ export class TransferService {
         description: `Release Interac credit hold ${transfer.id}`,
       }),
     });
+    if (failed.status !== "failed") {
+      return false;
+    }
     await this.deps.rails.cancel({
       transferId: transfer.id,
       railReference: transfer.railReference,
     });
+    return true;
   }
 
   private async releaseFailedEft(transfer: TransferRecord, cause: unknown): Promise<void> {

@@ -462,13 +462,15 @@ export class DrizzleTransferPostingRepository implements TransferPostingReposito
       }
 
       const lockedTransfer = await tx.execute(
-        sql`SELECT id, status FROM transfers WHERE id = ${input.transferId} FOR UPDATE`,
+        sql`SELECT id, status, rail_reference FROM transfers WHERE id = ${input.transferId} FOR UPDATE`,
       );
-      const row = lockedTransfer.rows[0] as { id: string; status: string } | undefined;
+      const row = lockedTransfer.rows[0] as
+        | { id: string; status: string; rail_reference: string | null }
+        | undefined;
       if (!row) {
         throw new TransferNotFoundError(input.transferId);
       }
-      if (row.status !== "pending") {
+      if (row.status !== "pending" || row.rail_reference) {
         const current = await tx.select().from(transfers).where(eq(transfers.id, input.transferId)).limit(1);
         if (!current[0]) {
           throw new TransferNotFoundError(input.transferId);
@@ -622,9 +624,5 @@ export class DrizzleIdempotencyRepository implements IdempotencyRepository {
         responseBody: input.responseBody,
       })
       .where(and(eq(idempotencyKeys.key, key), eq(idempotencyKeys.state, "in_progress")));
-  }
-
-  async attachTransfer(key: string, transferId: string): Promise<void> {
-    await this.db.update(idempotencyKeys).set({ transferId }).where(eq(idempotencyKeys.key, key));
   }
 }
