@@ -42,6 +42,7 @@ import type {
 
 const IDEMPOTENCY_WAIT_MS = 2_000;
 const IDEMPOTENCY_POLL_MS = 25;
+const IDEMPOTENCY_LEASE_RENEW_MS = 10_000;
 
 export interface TransferCommandResult {
   httpStatus: number;
@@ -164,6 +165,7 @@ export class TransferService {
       );
     }
 
+    const heartbeat = this.startLeaseHeartbeat(key);
     try {
       let result: TransferCommandResult;
       try {
@@ -188,6 +190,7 @@ export class TransferService {
       }
       return result;
     } finally {
+      clearInterval(heartbeat);
       await this.deps.idempotency.release(key);
     }
   }
@@ -249,6 +252,7 @@ export class TransferService {
       throw new IdempotencyKeyInProgressError();
     }
 
+    const heartbeat = this.startLeaseHeartbeat(key);
     try {
       const current = await this.deps.idempotency.get(key);
       if (!current) {
@@ -270,6 +274,7 @@ export class TransferService {
         return recovered;
       }
     } finally {
+      clearInterval(heartbeat);
       await this.deps.idempotency.release(key);
     }
 
@@ -856,6 +861,14 @@ export class TransferService {
     }
     const message = error instanceof Error ? error.message : "Unexpected error";
     return { httpStatus: 500, body: { error: { code: "INTERNAL_ERROR", message } }, replayed: false };
+  }
+
+  private startLeaseHeartbeat(key: string): ReturnType<typeof setInterval> {
+    const heartbeat = setInterval(() => {
+      void this.deps.idempotency.renew(key);
+    }, IDEMPOTENCY_LEASE_RENEW_MS);
+    heartbeat.unref?.();
+    return heartbeat;
   }
 
   private now(): Date {

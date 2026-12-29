@@ -177,6 +177,7 @@ export interface IdempotencyRepository {
     },
   ): Promise<void>;
   tryAcquire(key: string): Promise<boolean>;
+  renew(key: string): Promise<boolean>;
   release(key: string): Promise<void>;
 }
 

@@ -361,6 +361,25 @@ describe("AC-3.5 Duplicate submissions", () => {
     expect((reused.json.error as { code: string }).code).toBe("IDEMPOTENCY_KEY_REUSED");
   });
 
+  it("AC-3.5 renewing an idempotency lease keeps a live request from losing the key", async () => {
+    const { idempotency } = createServices();
+    const key = "ac-3-5-lease-renew";
+    await idempotency.tryReserve(key, "lease-hash", new Date());
+    expect(await idempotency.tryAcquire(key)).toBe(true);
+
+    const pool = getPool();
+    await pool.query(`UPDATE idempotency_keys SET lease_expires_at = now() - interval '1 second' WHERE key = $1`, [
+      key,
+    ]);
+    expect(await idempotency.renew(key)).toBe(true);
+
+    const other = createServices().idempotency;
+    expect(await other.tryAcquire(key)).toBe(false);
+    await idempotency.release(key);
+    expect(await other.tryAcquire(key)).toBe(true);
+    await other.release(key);
+  });
+
   it("AC-3.5 concurrent identical Interac requests share one hold and one simulator submission", async () => {
     const body = interacCreditBody({ amountCents: 1650, sourceAccountId: "acct_reserve" });
     const before = await accountById("acct_reserve");

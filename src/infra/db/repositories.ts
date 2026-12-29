@@ -673,6 +673,13 @@ export class DrizzleIdempotencyRepository implements IdempotencyRepository {
     return true;
   }
 
+  async renew(key: string): Promise<boolean> {
+    if (!this.leaseToken) {
+      return false;
+    }
+    return this.tryAcquire(key);
+  }
+
   async release(key: string): Promise<void> {
     if (!this.leaseToken) {
       return;
