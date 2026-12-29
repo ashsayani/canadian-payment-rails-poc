@@ -190,7 +190,7 @@ export class TransferService {
       }
       return result;
     } finally {
-      clearInterval(heartbeat);
+      await heartbeat.stop();
       await this.deps.idempotency.release(key);
     }
   }
@@ -274,7 +274,7 @@ export class TransferService {
         return recovered;
       }
     } finally {
-      clearInterval(heartbeat);
+      await heartbeat.stop();
       await this.deps.idempotency.release(key);
     }
 
@@ -863,12 +863,21 @@ export class TransferService {
     return { httpStatus: 500, body: { error: { code: "INTERNAL_ERROR", message } }, replayed: false };
   }
 
-  private startLeaseHeartbeat(key: string): ReturnType<typeof setInterval> {
+  private startLeaseHeartbeat(key: string): { stop: () => Promise<void> } {
+    let inFlight = Promise.resolve();
     const heartbeat = setInterval(() => {
-      void this.deps.idempotency.renew(key);
+      inFlight = this.deps.idempotency.renew(key).then(
+        () => undefined,
+        () => undefined,
+      );
     }, IDEMPOTENCY_LEASE_RENEW_MS);
     heartbeat.unref?.();
-    return heartbeat;
+    return {
+      stop: async () => {
+        clearInterval(heartbeat);
+        await inFlight;
+      },
+    };
   }
 
   private now(): Date {

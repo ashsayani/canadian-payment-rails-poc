@@ -380,6 +380,21 @@ describe("AC-3.5 Duplicate submissions", () => {
     await other.release(key);
   });
 
+  it("AC-3.5 a late lease renewal cannot reacquire a released Idempotency-Key", async () => {
+    const { idempotency } = createServices();
+    const key = "ac-3-5-lease-late-renew";
+    await idempotency.tryReserve(key, "lease-hash", new Date());
+    expect(await idempotency.tryAcquire(key)).toBe(true);
+
+    const renewing = idempotency.renew(key);
+    await idempotency.release(key);
+    await renewing;
+
+    const other = createServices().idempotency;
+    expect(await other.tryAcquire(key)).toBe(true);
+    await other.release(key);
+  });
+
   it("AC-3.5 concurrent identical Interac requests share one hold and one simulator submission", async () => {
     const body = interacCreditBody({ amountCents: 1650, sourceAccountId: "acct_reserve" });
     const before = await accountById("acct_reserve");

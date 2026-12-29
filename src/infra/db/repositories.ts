@@ -674,10 +674,17 @@ export class DrizzleIdempotencyRepository implements IdempotencyRepository {
   }
 
   async renew(key: string): Promise<boolean> {
-    if (!this.leaseToken) {
+    const token = this.leaseToken;
+    if (!token) {
       return false;
     }
-    return this.tryAcquire(key);
+    const expiresAt = new Date(Date.now() + IDEMPOTENCY_LEASE_MS);
+    const updated = await this.db
+      .update(idempotencyKeys)
+      .set({ leaseExpiresAt: expiresAt })
+      .where(and(eq(idempotencyKeys.key, key), eq(idempotencyKeys.leaseToken, token)))
+      .returning({ key: idempotencyKeys.key });
+    return Boolean(updated[0]) && this.leaseToken === token;
   }
 
   async release(key: string): Promise<void> {
