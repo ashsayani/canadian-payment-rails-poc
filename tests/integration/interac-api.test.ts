@@ -361,6 +361,36 @@ describe("AC-3.5 Duplicate submissions", () => {
     expect((reused.json.error as { code: string }).code).toBe("IDEMPOTENCY_KEY_REUSED");
   });
 
+  it("AC-3.5 concurrent identical Interac requests share one hold and one simulator submission", async () => {
+    const body = interacCreditBody({ amountCents: 1650, sourceAccountId: "acct_reserve" });
+    const before = await accountById("acct_reserve");
+    const beforeTransfers = await countRows("transfers");
+    const beforeSim = await countRows("simulator_transfers");
+
+    const [left, right] = await Promise.all([
+      postJson(body, "ac-3-5-concurrent-same-key"),
+      postJson(body, "ac-3-5-concurrent-same-key"),
+    ]);
+
+    const successes = [left, right].filter((result) => result.status === 201);
+    expect(successes.length).toBeGreaterThanOrEqual(1);
+    expect([left.status, right.status].every((status) => status === 201 || status === 409)).toBe(true);
+    const transferId = successes[0]!.json.id;
+    expect(successes.every((result) => result.json.id === transferId)).toBe(true);
+
+    const after = await accountById("acct_reserve");
+    expect(after.availableCents).toBe(before.availableCents - 1650);
+    expect(await countRows("transfers")).toBe(beforeTransfers + 1);
+    expect(await countRows("simulator_transfers")).toBe(beforeSim + 1);
+
+    const pool = getPool();
+    const holds = await pool.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM ledger_transactions WHERE kind = 'hold' AND transfer_id = $1`,
+      [transferId],
+    );
+    expect(Number(holds.rows[0]?.count ?? 0)).toBe(1);
+  });
+
   it("AC-3.5 retry after rail-reference persist failure recovers the original Interac transfer", async () => {
     const originalUpdate = DrizzleTransferRepository.prototype.update;
     DrizzleTransferRepository.prototype.update = async () => {

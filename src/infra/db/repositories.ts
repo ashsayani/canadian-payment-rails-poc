@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import {
   AccountNotFoundError,
   InsufficientFundsError,
@@ -581,6 +581,8 @@ function toIdempotency(row: typeof idempotencyKeys.$inferSelect): IdempotencyRec
   };
 }
 
+const IDEMPOTENCY_LEASE_MS = 30_000;
+
 function isUniqueViolation(error: unknown): boolean {
   let current: unknown = error;
   while (current && typeof current === "object") {
@@ -593,6 +595,8 @@ function isUniqueViolation(error: unknown): boolean {
 }
 
 export class DrizzleIdempotencyRepository implements IdempotencyRepository {
+  private leaseToken: string | null = null;
+
   constructor(private readonly db: Database) {}
 
   async tryReserve(key: string, requestHash: string, createdAt: Date): Promise<IdempotencyRecord | null> {
@@ -642,5 +646,42 @@ export class DrizzleIdempotencyRepository implements IdempotencyRepository {
         responseBody: input.responseBody,
       })
       .where(and(eq(idempotencyKeys.key, key), eq(idempotencyKeys.state, "in_progress")));
+  }
+
+  async tryAcquire(key: string): Promise<boolean> {
+    const token = this.leaseToken ?? crypto.randomUUID();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + IDEMPOTENCY_LEASE_MS);
+    const updated = await this.db
+      .update(idempotencyKeys)
+      .set({ leaseToken: token, leaseExpiresAt: expiresAt })
+      .where(
+        and(
+          eq(idempotencyKeys.key, key),
+          or(
+            isNull(idempotencyKeys.leaseToken),
+            lt(idempotencyKeys.leaseExpiresAt, now),
+            eq(idempotencyKeys.leaseToken, token),
+          ),
+        ),
+      )
+      .returning({ key: idempotencyKeys.key });
+    if (!updated[0]) {
+      return false;
+    }
+    this.leaseToken = token;
+    return true;
+  }
+
+  async release(key: string): Promise<void> {
+    if (!this.leaseToken) {
+      return;
+    }
+    const token = this.leaseToken;
+    this.leaseToken = null;
+    await this.db
+      .update(idempotencyKeys)
+      .set({ leaseToken: null, leaseExpiresAt: null })
+      .where(and(eq(idempotencyKeys.key, key), eq(idempotencyKeys.leaseToken, token)));
   }
 }

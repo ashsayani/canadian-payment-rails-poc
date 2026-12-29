@@ -176,6 +176,8 @@ export interface IdempotencyRepository {
       responseBody: string;
     },
   ): Promise<void>;
+  tryAcquire(key: string): Promise<boolean>;
+  release(key: string): Promise<void>;
 }
 
 export interface RailGateway {
