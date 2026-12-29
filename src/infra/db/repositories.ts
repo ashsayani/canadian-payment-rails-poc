@@ -621,7 +621,7 @@ export class DrizzleIdempotencyRepository implements IdempotencyRepository {
         responseStatus: input.responseStatus,
         responseBody: input.responseBody,
       })
-      .where(eq(idempotencyKeys.key, key));
+      .where(and(eq(idempotencyKeys.key, key), eq(idempotencyKeys.state, "in_progress")));
   }
 
   async attachTransfer(key: string, transferId: string): Promise<void> {
