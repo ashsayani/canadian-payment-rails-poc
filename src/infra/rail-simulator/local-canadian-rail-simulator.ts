@@ -113,6 +113,10 @@ export class LocalCanadianRailSimulator implements RailGateway {
     return { railReference, status: "pending" };
   }
 
+  async dropScheduledEvents(transferId: string): Promise<void> {
+    await this.cancel({ transferId, railReference: null });
+  }
+
   async cancel(transfer: RailCancelTransfer): Promise<void> {
     const existing = await this.findByTransfer(transfer.transferId, transfer.railReference);
     if (existing) {

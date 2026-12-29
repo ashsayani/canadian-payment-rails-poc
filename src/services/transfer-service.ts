@@ -6,10 +6,12 @@ import {
   IdempotencyKeyRequiredError,
   IdempotencyKeyReusedError,
   RailSubmitFailedError,
+  CancelNotSupportedForRailError,
   TransferNotFoundError,
   TransferNotPendingError,
   ValidationFailedError,
 } from "../domain/errors";
+import { isPendingTransferStatus, isTerminalTransferStatus } from "../domain/transfer-state";
 import {
   SYSTEM_ACCOUNT_IDS,
   buildBookTransfer,
@@ -236,7 +238,7 @@ export class TransferService {
       throw new TransferNotFoundError(transferId);
     }
     if (existing.rail !== "interac") {
-      throw new ValidationFailedError("only pending Interac transfers can be cancelled");
+      throw new CancelNotSupportedForRailError(existing.rail);
     }
 
     try {
@@ -271,6 +273,34 @@ export class TransferService {
       }
       throw error;
     }
+  }
+
+  async applyOutcome(input: {
+    transferId: string;
+    outcome: string;
+  }): Promise<{ applied: boolean; transfer: TransferRecord }> {
+    void input.outcome;
+    const existing = await this.deps.transfers.getById(input.transferId);
+    if (!existing) {
+      throw new TransferNotFoundError(input.transferId);
+    }
+
+    const locked = await this.deps.posting.lockTransferForOutcome({
+      transferId: existing.id,
+      lockAccountIds: [existing.sourceAccountId],
+    });
+
+    if (!isPendingTransferStatus(locked.status) || isTerminalTransferStatus(locked.status)) {
+      if (locked.status === "cancelled") {
+        await this.deps.rails.cancel({
+          transferId: locked.id,
+          railReference: locked.railReference,
+        });
+      }
+      return { applied: false, transfer: locked };
+    }
+
+    return { applied: false, transfer: locked };
   }
 
   private async createEft(request: EftTransferRequest, idempotencyKey: string): Promise<TransferCommandResult> {
@@ -410,7 +440,7 @@ export class TransferService {
       throw new RailSubmitFailedError();
     }
 
-    const updated = await this.persistRailReference(transfer.id, submitted.railReference);
+    const updated = await this.persistRailReference(transfer, submitted.railReference);
     if (updated.status !== "pending") {
       await this.deps.rails.cancel({
         transferId: updated.id,
@@ -464,17 +494,25 @@ export class TransferService {
     return { httpStatus: 201, body: serializeTransfer(transfer), replayed: false };
   }
 
-  private async persistRailReference(transferId: string, railReference: string): Promise<TransferRecord> {
+  private async persistRailReference(transfer: TransferRecord, railReference: string): Promise<TransferRecord> {
     try {
-      return await this.deps.transfers.update(transferId, {
+      return await this.deps.transfers.update(transfer.id, {
         railReference,
         updatedAt: this.now(),
       });
     } catch {
-      return this.deps.transfers.update(transferId, {
-        railReference,
-        updatedAt: this.now(),
-      });
+      try {
+        return await this.deps.transfers.update(transfer.id, {
+          railReference,
+          updatedAt: this.now(),
+        });
+      } catch {
+        const current = await this.deps.transfers.getById(transfer.id);
+        return {
+          ...(current ?? transfer),
+          railReference: current?.railReference ?? railReference,
+        };
+      }
     }
   }
 

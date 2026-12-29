@@ -152,10 +152,16 @@ export interface LockedTransferFail {
   failureReason: string;
 }
 
+export interface LockedOutcomeApply {
+  transferId: string;
+  lockAccountIds: string[];
+}
+
 export interface TransferPostingRepository {
   postLockedTransfer(input: LockedTransferPost): Promise<void>;
   cancelLockedTransfer(input: LockedTransferCancel): Promise<TransferRecord>;
   failLockedTransfer(input: LockedTransferFail): Promise<TransferRecord>;
+  lockTransferForOutcome(input: LockedOutcomeApply): Promise<TransferRecord>;
 }
 
 export interface IdempotencyRepository {

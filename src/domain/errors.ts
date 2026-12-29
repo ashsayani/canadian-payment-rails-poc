@@ -128,3 +128,10 @@ export class TransferNotPendingError extends DomainError {
     this.name = "TransferNotPendingError";
   }
 }
+
+export class CancelNotSupportedForRailError extends DomainError {
+  constructor(rail: string) {
+    super("CANCEL_NOT_SUPPORTED_FOR_RAIL", `cancel is not supported for ${rail} transfers`, 409);
+    this.name = "CancelNotSupportedForRailError";
+  }
+}

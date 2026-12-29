@@ -21,6 +21,7 @@ import type {
   LedgerListFilters,
   LedgerRepository,
   LedgerTransactionRecord,
+  LockedOutcomeApply,
   LockedTransferCancel,
   LockedTransferFail,
   LockedTransferPost,
@@ -428,10 +429,14 @@ export class DrizzleTransferPostingRepository implements TransferPostingReposito
         );
       }
 
-      await tx
+      const cancelledRows = await tx
         .update(transfers)
         .set({ status: "cancelled", updatedAt: createdAt })
-        .where(eq(transfers.id, input.transferId));
+        .where(and(eq(transfers.id, input.transferId), eq(transfers.status, "pending")))
+        .returning({ id: transfers.id });
+      if (cancelledRows.length === 0) {
+        throw new TransferNotPendingError();
+      }
 
       const updated = await tx.select().from(transfers).where(eq(transfers.id, input.transferId)).limit(1);
       const cancelled = updated[0];
@@ -508,13 +513,38 @@ export class DrizzleTransferPostingRepository implements TransferPostingReposito
           failureReason: input.failureReason,
           updatedAt: createdAt,
         })
-        .where(eq(transfers.id, input.transferId));
+        .where(and(eq(transfers.id, input.transferId), eq(transfers.status, "pending")));
 
       const updated = await tx.select().from(transfers).where(eq(transfers.id, input.transferId)).limit(1);
       if (!updated[0]) {
         throw new TransferNotFoundError(input.transferId);
       }
       return toTransfer(updated[0]);
+    });
+  }
+
+  async lockTransferForOutcome(input: LockedOutcomeApply): Promise<TransferRecord> {
+    const lockIds = [...new Set(input.lockAccountIds)].sort();
+    return this.db.transaction(async (tx) => {
+      for (const accountId of lockIds) {
+        const locked = await tx.execute(sql`SELECT id FROM accounts WHERE id = ${accountId} FOR UPDATE`);
+        if (locked.rows.length === 0) {
+          throw new AccountNotFoundError(accountId);
+        }
+      }
+
+      const lockedTransfer = await tx.execute(
+        sql`SELECT id FROM transfers WHERE id = ${input.transferId} FOR UPDATE`,
+      );
+      if (lockedTransfer.rows.length === 0) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+
+      const current = await tx.select().from(transfers).where(eq(transfers.id, input.transferId)).limit(1);
+      if (!current[0]) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+      return toTransfer(current[0]);
     });
   }
 }

@@ -30,8 +30,8 @@ export function createServices(options: CreateServicesOptions = {}) {
     options.railGateway ??
     new LocalCanadianRailSimulator(db, {
       rejectSubmissions: process.env.SIM_REJECT_SUBMISSIONS === "true",
-      interacAutodepositDelayMs: readDelayMs(process.env.SIM_INTERAC_AUTODEPOSIT_DELAY_MS, 0),
-      interacExpiryMs: readDelayMs(process.env.SIM_INTERAC_EXPIRY_MS, 0),
+      interacAutodepositDelayMs: readDelayMs(process.env.SIM_INTERAC_AUTODEPOSIT_DELAY_MS, 5_000),
+      interacExpiryMs: readDelayMs(process.env.SIM_INTERAC_EXPIRY_MS, 300_000),
     });
   return {
     queryService: new QueryService(accounts, ledger),

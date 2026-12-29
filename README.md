@@ -59,7 +59,11 @@ npm run typecheck
 npm run lint
 npm run test:unit
 npm run test:integration
+npm run build
+npm run test:e2e
 ```
+
+Unset simulator delay variables use non-zero defaults: `SIM_EFT_SETTLE_DELAY_MS=5000`, `SIM_INTERAC_AUTODEPOSIT_DELAY_MS=5000`, and `SIM_INTERAC_EXPIRY_MS=300000`. Tests set the Interac delays to `0`.
 
 ## Status
 

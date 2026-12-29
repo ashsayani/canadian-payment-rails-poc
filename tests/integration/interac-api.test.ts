@@ -27,9 +27,10 @@ async function simulatorRow(transferId: string) {
     state: string;
     auto_outcome: string | null;
     deliver_at: Date | null;
+    created_at: Date;
     idempotency_key: string;
   }>(
-    `SELECT rail_reference, state, auto_outcome, deliver_at, idempotency_key
+    `SELECT rail_reference, state, auto_outcome, deliver_at, created_at, idempotency_key
      FROM simulator_transfers
      WHERE transfer_id = $1`,
     [transferId],
@@ -177,6 +178,7 @@ describe("AC-3.2 Delivery modes", () => {
     expect(sim?.auto_outcome).toBe("deposited");
     expect(sim?.deliver_at).toBeTruthy();
     expect(sim?.state).toBe("scheduled");
+    expect(sim!.deliver_at!.getTime() - sim!.created_at.getTime()).toBe(15000);
   });
 
   it("AC-3.2 omitted deliveryMode defaults to security_question and waits for trigger or expiry", async () => {
@@ -194,6 +196,7 @@ describe("AC-3.2 Delivery modes", () => {
     expect(sim?.auto_outcome).toBe("expired");
     expect(sim?.deliver_at).toBeTruthy();
     expect(sim?.state).toBe("awaiting_recipient");
+    expect(sim!.deliver_at!.getTime() - sim!.created_at.getTime()).toBe(60000);
   });
 });
 
@@ -504,6 +507,134 @@ describe("AC-3.6 Cancel a pending Interac transfer", () => {
     expect(sim?.state).toBe("cancelled");
     expect(sim?.auto_outcome).toBeNull();
     expect(sim?.deliver_at).toBeNull();
+  });
+
+  it("AC-3.6 cancel then a late deposited outcome leaves status and balances unchanged", async () => {
+    const before = await accountById("acct_payroll");
+    const created = await postJson(
+      interacCreditBody({ amountCents: 1550, deliveryMode: "autodeposit" }),
+      "ac-3-6-late-outcome",
+    );
+    expect(created.status).toBe(201);
+    const cancelled = await cancelTransfer(String(created.json.id));
+    expect(cancelled.status).toBe(200);
+
+    const afterCancel = await accountById("acct_payroll");
+    const beforeEntries = await countRows("ledger_entries");
+    const { transferService, rails } = createServices();
+    const late = await transferService.applyOutcome({
+      transferId: String(created.json.id),
+      outcome: "deposited",
+    });
+    expect(late.applied).toBe(false);
+    expect(late.transfer.status).toBe("cancelled");
+
+    await rails.cancel({
+      transferId: String(created.json.id),
+      railReference: String(created.json.railReference),
+    });
+
+    const stored = await transferRow(String(created.json.id));
+    expect(stored?.status).toBe("cancelled");
+    const afterLate = await accountById("acct_payroll");
+    expect(afterLate.availableCents).toBe(afterCancel.availableCents);
+    expect(afterLate.pendingOutCents).toBe(afterCancel.pendingOutCents);
+    expect(afterLate.postedCents).toBe(before.postedCents);
+    expect(await countRows("ledger_entries")).toBe(beforeEntries);
+
+    const sim = await simulatorRow(String(created.json.id));
+    expect(sim?.state).toBe("cancelled");
+    expect(sim?.auto_outcome).toBeNull();
+    expect(sim?.deliver_at).toBeNull();
+  });
+
+  it("AC-3.6 cancel on EFT or Book returns 409 CANCEL_NOT_SUPPORTED_FOR_RAIL", async () => {
+    const eft = await postJson(eftCreditBody({ amountCents: 1250 }), "ac-3-6-cancel-eft");
+    expect(eft.status).toBe(201);
+    const eftCancel = await cancelTransfer(String(eft.json.id));
+    expect(eftCancel.status).toBe(409);
+    expect((eftCancel.json.error as { code: string }).code).toBe("CANCEL_NOT_SUPPORTED_FOR_RAIL");
+
+    const book = await postJson(
+      {
+        rail: "book",
+        amountCents: 1100,
+        currency: "CAD",
+        sourceAccountId: "acct_payroll",
+        destinationAccountId: "acct_reserve",
+      },
+      "ac-3-6-cancel-book",
+    );
+    expect(book.status).toBe(201);
+    const bookCancel = await cancelTransfer(String(book.json.id));
+    expect(bookCancel.status).toBe(409);
+    expect((bookCancel.json.error as { code: string }).code).toBe("CANCEL_NOT_SUPPORTED_FOR_RAIL");
+  });
+
+  it("AC-3.6 twelve concurrent cancels yield one 200 and eleven 409 with one hold release", async () => {
+    const before = await accountById("acct_payroll");
+    const created = await postJson(interacCreditBody({ amountCents: 1450 }), "ac-3-6-twelve-cancels");
+    expect(created.status).toBe(201);
+
+    const results = await Promise.all(
+      Array.from({ length: 12 }, () => cancelTransfer(String(created.json.id))),
+    );
+    expect(results.filter((result) => result.status === 200)).toHaveLength(1);
+    expect(results.filter((result) => result.status === 409)).toHaveLength(11);
+    expect(
+      results
+        .filter((result) => result.status === 409)
+        .every((result) => (result.json.error as { code: string }).code === "TRANSFER_NOT_PENDING"),
+    ).toBe(true);
+
+    const after = await accountById("acct_payroll");
+    expect(after.availableCents).toBe(before.availableCents);
+    expect(after.availableCents).toBeGreaterThanOrEqual(0);
+
+    const pool = getPool();
+    const releases = await pool.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM ledger_transactions WHERE transfer_id = $1 AND kind = 'hold_release'`,
+      [created.json.id],
+    );
+    expect(Number(releases.rows[0]?.count ?? 0)).toBe(1);
+  });
+});
+
+describe("AC-3.3 concurrent Interac overdraft", () => {
+  it("AC-3.3 twelve parallel full-balance Interac credits yield one 201 and eleven 422", async () => {
+    const before = await accountById("acct_payroll");
+    expect(before.availableCents).toBeGreaterThan(0);
+    const amountCents = before.availableCents;
+    const beforeTransfers = await countRows("transfers");
+
+    const results = await Promise.all(
+      Array.from({ length: 12 }, (_, index) =>
+        postJson(
+          interacCreditBody({ sourceAccountId: "acct_payroll", amountCents }),
+          `ac-3-3-interac-race-${index}`,
+        ),
+      ),
+    );
+
+    const created = results.filter((result) => result.status === 201);
+    const rejected = results.filter((result) => result.status === 422);
+    expect(created).toHaveLength(1);
+    expect(rejected).toHaveLength(11);
+    expect(rejected.every((result) => (result.json.error as { code: string }).code === "INSUFFICIENT_FUNDS")).toBe(
+      true,
+    );
+
+    const after = await accountById("acct_payroll");
+    expect(after.availableCents).toBe(0);
+    expect(after.availableCents).toBeGreaterThanOrEqual(0);
+    expect(await countRows("transfers")).toBe(beforeTransfers + 1);
+
+    const pool = getPool();
+    const holds = await pool.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM ledger_transactions WHERE kind = 'hold' AND transfer_id = $1`,
+      [created[0]!.json.id],
+    );
+    expect(Number(holds.rows[0]?.count ?? 0)).toBe(1);
   });
 });
 

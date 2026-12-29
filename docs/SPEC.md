@@ -270,7 +270,7 @@ Worked example: an account has $100.00 CAD posted. An EFT credit of $40.00 place
 | Endpoint | Behavior |
 | --- | --- |
 | `POST /api/transfers` | Requires `Idempotency-Key`. Validates by rail, reserves the key, posts the hold (outgoing) or `pending_in` (EFT debit), and submits `eft` and `interac` to the simulator through `RailGateway`. Returns 201 with `status: pending`. Book posts immediately and returns 201 with `status: completed`. A replay returns the stored status and body with header `Idempotent-Replayed: true`. |
-| `POST /api/transfers/:id/cancel` | Cancels a pending Interac e-Transfer: marks it `cancelled`, releases the hold, and tells the simulator to stop any scheduled delivery. Returns 409 if the transfer is no longer pending. |
+| `POST /api/transfers/:id/cancel` | Cancels a pending Interac e-Transfer: marks it `cancelled`, releases the hold, and tells the simulator to stop any scheduled delivery. Returns 409 `TRANSFER_NOT_PENDING` if the transfer is no longer pending. Returns 409 `CANCEL_NOT_SUPPORTED_FOR_RAIL` for EFT or Book. A late outcome against a terminal transfer is a no-op and posts no ledger entries. |
 | `GET /api/accounts` | Lists customer accounts with `postedCents`, `availableCents`, `pendingOutCents`, and `pendingInCents`, all derived from ledger entries. |
 | `GET /api/transfers` | Lists transfers newest first. Optional filters: `rail`, `status`, `accountId`, `limit`, `cursor`. |
 | `GET /api/ledger` | Lists ledger transactions with their entries (account, direction, layer, `amountCents`). Optional filters: `accountId`, `transferId`, `limit`, `cursor`. |
@@ -394,7 +394,7 @@ export const accountView = z.object({
 | 400 | `IDEMPOTENCY_KEY_REQUIRED`, `VALIDATION_FAILED`, `INVALID_ROUTING_NUMBER`, `CPA_TRANSACTION_CODE_REQUIRED`, `INTERAC_DEBIT_NOT_ALLOWED`, `INTERAC_CONTACT_REQUIRED` |
 | 401 | `INVALID_SIGNATURE` (webhook only) |
 | 404 | `ACCOUNT_NOT_FOUND`, `TRANSFER_NOT_FOUND`, simulator endpoints when Demo Controls are disabled |
-| 409 | `IDEMPOTENCY_KEY_REUSED` (same key, different body), `IDEMPOTENCY_KEY_IN_PROGRESS`, `TRANSFER_NOT_PENDING` (cancel) |
+| 409 | `IDEMPOTENCY_KEY_REUSED` (same key, different body), `IDEMPOTENCY_KEY_IN_PROGRESS`, `TRANSFER_NOT_PENDING` (cancel), `CANCEL_NOT_SUPPORTED_FOR_RAIL` (EFT or Book cancel) |
 | 422 | `INSUFFICIENT_FUNDS` (available balance below an outgoing amount) |
 | 502 | `RAIL_SUBMIT_FAILED` (simulator rejected the submission; hold released, transfer `failed`) |
 
@@ -405,7 +405,7 @@ Every error uses one shape: `{ "error": { "code": "...", "message": "..." } }`.
 | Capability | Behavior |
 | --- | --- |
 | Submission | `RailGateway.submit(transfer, idempotencyKey)` records a `simulator_transfers` row and returns a `railReference`. Resubmitting the same key returns the same reference. |
-| Auto-settlement | Delays come from env: `SIM_EFT_SETTLE_DELAY_MS`, `SIM_INTERAC_AUTODEPOSIT_DELAY_MS`. After the delay the simulator fires `completed` for EFT, or `deposited` for Interac Autodeposit. Security-question Interac transfers wait for a trigger or expire after `SIM_INTERAC_EXPIRY_MS`. |
+| Auto-settlement | Delays come from env: `SIM_EFT_SETTLE_DELAY_MS` (default `5000`), `SIM_INTERAC_AUTODEPOSIT_DELAY_MS` (default `5000`). After the delay the simulator fires `completed` for EFT, or `deposited` for Interac Autodeposit. Security-question Interac transfers wait for a trigger or expire after `SIM_INTERAC_EXPIRY_MS` (default `300000`). Unset env vars use those non-zero defaults; tests set `0` explicitly. Cancelled transfers drop any scheduled event. |
 | Delivery | Each event is stored once in `simulator_events` with its `event_id`, then sent as an HTTP POST to `/api/webhooks/rail` with `X-Signature`, `X-Event-ID`, and `X-Delivery-ID` (unique per attempt). |
 | Manual triggers | `POST /api/simulator/events` fires any valid outcome for a transfer immediately, including CPA returns with `901`, `902`, or `903`. |
 | Fault injection | `duplicate: true` redelivers the same event with the same `X-Event-ID`; `invalidSignature: true` signs with the wrong secret; out-of-order delivery is produced by triggering a later outcome before an earlier one, or by delaying one delivery with `delayMs`. |
