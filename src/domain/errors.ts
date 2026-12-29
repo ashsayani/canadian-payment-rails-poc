@@ -135,3 +135,10 @@ export class CancelNotSupportedForRailError extends DomainError {
     this.name = "CancelNotSupportedForRailError";
   }
 }
+
+export class RailReferencePersistError extends DomainError {
+  constructor(message = "failed to persist rail reference after simulator submission") {
+    super("RAIL_REFERENCE_PERSIST_FAILED", message, 500);
+    this.name = "RailReferencePersistError";
+  }
+}

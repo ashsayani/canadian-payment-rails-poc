@@ -175,6 +175,7 @@ export interface IdempotencyRepository {
       responseBody: string;
     },
   ): Promise<void>;
+  attachTransfer(key: string, transferId: string): Promise<void>;
 }
 
 export interface RailGateway {

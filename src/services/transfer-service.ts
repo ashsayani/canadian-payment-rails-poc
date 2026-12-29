@@ -5,6 +5,7 @@ import {
   IdempotencyKeyInProgressError,
   IdempotencyKeyRequiredError,
   IdempotencyKeyReusedError,
+  RailReferencePersistError,
   RailSubmitFailedError,
   CancelNotSupportedForRailError,
   TransferNotFoundError,
@@ -159,6 +160,9 @@ export class TransferService {
       });
       return result;
     } catch (error) {
+      if (error instanceof RailReferencePersistError) {
+        throw error;
+      }
       const mapped = this.mapError(error);
       await this.deps.idempotency.complete(key, {
         transferId: null,
@@ -198,6 +202,11 @@ export class TransferService {
         body: JSON.parse(existing.responseBody) as Record<string, unknown>,
         replayed: true,
       };
+    }
+
+    const recovered = await this.recoverInProgress(key);
+    if (recovered) {
+      return recovered;
     }
 
     const deadline = Date.now() + IDEMPOTENCY_WAIT_MS;
@@ -421,6 +430,7 @@ export class TransferService {
         description: `Interac credit hold ${transfer.id}`,
       }),
     });
+    await this.deps.idempotency.attachTransfer(idempotencyKey, transfer.id);
 
     let submitted;
     try {
@@ -495,25 +505,68 @@ export class TransferService {
   }
 
   private async persistRailReference(transfer: TransferRecord, railReference: string): Promise<TransferRecord> {
-    try {
-      return await this.deps.transfers.update(transfer.id, {
-        railReference,
-        updatedAt: this.now(),
-      });
-    } catch {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        return await this.deps.transfers.update(transfer.id, {
+        const updated = await this.deps.transfers.update(transfer.id, {
           railReference,
           updatedAt: this.now(),
         });
+        if (updated.railReference === railReference) {
+          return updated;
+        }
       } catch {
         const current = await this.deps.transfers.getById(transfer.id);
-        return {
-          ...(current ?? transfer),
-          railReference: current?.railReference ?? railReference,
-        };
+        if (current?.railReference === railReference) {
+          return current;
+        }
       }
     }
+
+    const current = await this.deps.transfers.getById(transfer.id);
+    if (current?.railReference === railReference) {
+      return current;
+    }
+    throw new RailReferencePersistError();
+  }
+
+  private async recoverInProgress(key: string): Promise<TransferCommandResult | null> {
+    const record = await this.deps.idempotency.get(key);
+    if (!record?.transferId) {
+      return null;
+    }
+    const transfer = await this.deps.transfers.getById(record.transferId);
+    if (!transfer || transfer.rail !== "interac") {
+      return null;
+    }
+
+    let railReference = transfer.railReference;
+    if (!railReference && transfer.status === "pending") {
+      const submitted = await this.deps.rails.submit(
+        {
+          id: transfer.id,
+          rail: "interac",
+          direction: "credit",
+          amountCents: transfer.amountCents,
+          currency: "CAD",
+          deliveryMode:
+            transfer.interacDeliveryMode === "autodeposit" ? "autodeposit" : "security_question",
+        },
+        key,
+      );
+      railReference = submitted.railReference;
+    }
+    if (!railReference) {
+      return null;
+    }
+
+    const persisted = await this.persistRailReference(transfer, railReference);
+    const result = { httpStatus: 201, body: serializeTransfer(persisted), replayed: true };
+    await this.deps.idempotency.complete(key, {
+      transferId: persisted.id,
+      responseStatus: result.httpStatus,
+      responseBody: JSON.stringify(result.body),
+    });
+    return result;
   }
 
   private async releaseFailedInterac(transfer: TransferRecord, cause: unknown): Promise<void> {

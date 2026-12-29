@@ -623,4 +623,8 @@ export class DrizzleIdempotencyRepository implements IdempotencyRepository {
       })
       .where(eq(idempotencyKeys.key, key));
   }
+
+  async attachTransfer(key: string, transferId: string): Promise<void> {
+    await this.db.update(idempotencyKeys).set({ transferId }).where(eq(idempotencyKeys.key, key));
+  }
 }
