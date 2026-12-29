@@ -3,6 +3,7 @@ import { GET as getLedger } from "@/app/api/ledger/route";
 import { SYSTEM_ACCOUNT_IDS } from "@/domain/ledger";
 import { createServices } from "@/infra/container";
 import { getPool } from "@/infra/db/client";
+import { DrizzleTransferRepository } from "@/infra/db/repositories";
 import {
   accountById,
   assertLedgerInvariants,
@@ -358,6 +359,57 @@ describe("AC-3.5 Duplicate submissions", () => {
     const reused = await postJson(interacCreditBody({ amountCents: 1751 }), "ac-3-5-reuse");
     expect(reused.status).toBe(409);
     expect((reused.json.error as { code: string }).code).toBe("IDEMPOTENCY_KEY_REUSED");
+  });
+
+  it("AC-3.5 retry after rail-reference persist failure recovers the original Interac transfer", async () => {
+    const originalUpdate = DrizzleTransferRepository.prototype.update;
+    DrizzleTransferRepository.prototype.update = async () => {
+      throw new Error("simulated rail reference persist failure");
+    };
+
+    const body = interacCreditBody({ amountCents: 1600, sourceAccountId: "acct_reserve" });
+    const before = await accountById("acct_reserve");
+    const beforeTransfers = await countRows("transfers");
+    const beforeEntries = await countRows("ledger_entries");
+    let first;
+    try {
+      first = await postJson(body, "ac-3-5-persist-recover");
+    } finally {
+      DrizzleTransferRepository.prototype.update = originalUpdate;
+    }
+
+    expect(first.status).toBe(500);
+    expect((first.json.error as { code: string }).code).toBe("RAIL_REFERENCE_PERSIST_FAILED");
+
+    const pending = await accountById("acct_reserve");
+    expect(pending.availableCents).toBe(before.availableCents - 1600);
+    expect(await countRows("transfers")).toBe(beforeTransfers + 1);
+    expect(await countRows("ledger_entries")).toBe(beforeEntries + 2);
+
+    const retry = await postJson(body, "ac-3-5-persist-recover");
+    expect(retry.status).toBe(201);
+    expect(retry.json.status).toBe("pending");
+    expect(typeof retry.json.railReference).toBe("string");
+    expect(retry.headers.get("Idempotent-Replayed")).toBe("true");
+
+    const replay = await postJson(body, "ac-3-5-persist-recover");
+    expect(replay.status).toBe(201);
+    expect(replay.json).toEqual(retry.json);
+    expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
+
+    const after = await accountById("acct_reserve");
+    expect(after.availableCents).toBe(before.availableCents - 1600);
+    expect(await countRows("transfers")).toBe(beforeTransfers + 1);
+    expect(await countRows("ledger_entries")).toBe(beforeEntries + 2);
+
+    const pool = getPool();
+    const holds = await pool.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM ledger_transactions WHERE kind = 'hold' AND transfer_id = $1`,
+      [retry.json.id],
+    );
+    expect(Number(holds.rows[0]?.count ?? 0)).toBe(1);
+    const sim = await simulatorRow(String(retry.json.id));
+    expect(sim?.rail_reference).toBe(retry.json.railReference);
   });
 
   it("AC-3.5 simulator receiving the same idempotency key twice returns the same railReference", async () => {

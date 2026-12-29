@@ -64,6 +64,10 @@ function hashRequest(body: unknown): string {
   return createHash("sha256").update(JSON.stringify(canonicalizeJson(body)), "utf8").digest("hex");
 }
 
+function transferIdForKey(key: string): string {
+  return `tr_${createHash("sha256").update(key, "utf8").digest("hex")}`;
+}
+
 function serializeTransfer(transfer: TransferRecord): Record<string, unknown> {
   const body: Record<string, unknown> = {
     id: transfer.id,
@@ -148,17 +152,12 @@ export class TransferService {
     const reserved = await this.deps.idempotency.tryReserve(key, requestHash, this.now());
 
     if (reserved) {
-      return this.replayOrWait(key, requestHash, reserved);
+      return this.replayOrWait(key, requestHash, reserved, request);
     }
 
+    let result: TransferCommandResult;
     try {
-      const result = await this.execute(request, key);
-      await this.deps.idempotency.complete(key, {
-        transferId: typeof result.body.id === "string" ? result.body.id : null,
-        responseStatus: result.httpStatus,
-        responseBody: JSON.stringify(result.body),
-      });
-      return result;
+      result = await this.execute(request, key);
     } catch (error) {
       if (error instanceof RailReferencePersistError) {
         throw error;
@@ -171,6 +170,13 @@ export class TransferService {
       });
       return mapped;
     }
+
+    try {
+      await this.completeKey(key, result);
+    } catch {
+      throw new RailReferencePersistError("failed to store Idempotency-Key response");
+    }
+    return result;
   }
 
   private async replayExisting(
@@ -178,20 +184,23 @@ export class TransferService {
     existing: IdempotencyRecord,
     rawBody: string,
   ): Promise<TransferCommandResult> {
+    let request: CreateTransferRequest;
     let requestHash: string;
     try {
       const parsedJson = JSON.parse(rawBody) as unknown;
-      requestHash = hashRequest(parseCreateTransferRequest(parsedJson));
+      request = parseCreateTransferRequest(parsedJson);
+      requestHash = hashRequest(request);
     } catch {
       throw new IdempotencyKeyReusedError();
     }
-    return this.replayOrWait(key, requestHash, existing);
+    return this.replayOrWait(key, requestHash, existing, request);
   }
 
   private async replayOrWait(
     key: string,
     requestHash: string,
     existing: { requestHash: string; state: string; responseStatus: number | null; responseBody: string | null },
+    request: CreateTransferRequest,
   ): Promise<TransferCommandResult> {
     if (existing.requestHash !== requestHash) {
       throw new IdempotencyKeyReusedError();
@@ -223,6 +232,11 @@ export class TransferService {
       }
     }
 
+    const recovered = await this.recoverInProgress(key, request);
+    if (recovered) {
+      return recovered;
+    }
+
     throw new IdempotencyKeyInProgressError();
   }
 
@@ -231,7 +245,7 @@ export class TransferService {
       return this.createEft(request, idempotencyKey);
     }
     if (request.rail === "book") {
-      return this.createBook(request);
+      return this.createBook(request, idempotencyKey);
     }
     return this.createInterac(request, idempotencyKey);
   }
@@ -312,7 +326,7 @@ export class TransferService {
 
     const createdAt = this.now();
     const transfer: TransferRecord = {
-      id: this.newTransferId(),
+      id: this.newTransferId(idempotencyKey),
       rail: "eft",
       direction: request.direction,
       amountCents: request.amountCents,
@@ -359,6 +373,7 @@ export class TransferService {
           : undefined,
       transfer,
       ledgerDraft,
+      idempotencyKey,
     });
 
     try {
@@ -372,12 +387,12 @@ export class TransferService {
         },
         idempotencyKey,
       );
-      const updated = await this.deps.transfers.update(transfer.id, {
-        railReference: submitted.railReference,
-        updatedAt: this.now(),
-      });
+      const updated = await this.persistRailReference(transfer, submitted.railReference);
       return { httpStatus: 201, body: serializeTransfer(updated), replayed: false };
     } catch (error) {
+      if (error instanceof RailReferencePersistError) {
+        throw error;
+      }
       await this.releaseFailedEft(transfer, error);
       throw new RailSubmitFailedError();
     }
@@ -391,7 +406,7 @@ export class TransferService {
 
     const createdAt = this.now();
     const transfer: TransferRecord = {
-      id: this.newTransferId(),
+      id: this.newTransferId(idempotencyKey),
       rail: "interac",
       direction: "credit",
       amountCents: request.amountCents,
@@ -424,6 +439,7 @@ export class TransferService {
         transferId: transfer.id,
         description: `Interac credit hold ${transfer.id}`,
       }),
+      idempotencyKey,
     });
     let submitted;
     try {
@@ -459,13 +475,13 @@ export class TransferService {
     return { httpStatus: 201, body: serializeTransfer(updated), replayed: false };
   }
 
-  private async createBook(request: BookTransferRequest): Promise<TransferCommandResult> {
+  private async createBook(request: BookTransferRequest, idempotencyKey: string): Promise<TransferCommandResult> {
     const source = await this.requireCustomerAccount(request.sourceAccountId);
     const destination = await this.requireCustomerAccount(request.destinationAccountId);
 
     const createdAt = this.now();
     const transfer: TransferRecord = {
-      id: this.newTransferId(),
+      id: this.newTransferId(idempotencyKey),
       rail: "book",
       direction: "credit",
       amountCents: request.amountCents,
@@ -498,9 +514,182 @@ export class TransferService {
         transferId: transfer.id,
         description: `Book transfer ${transfer.id}`,
       }),
+      idempotencyKey,
     });
 
     return { httpStatus: 201, body: serializeTransfer(transfer), replayed: false };
+  }
+
+  private async recoverInProgress(
+    key: string,
+    request: CreateTransferRequest,
+  ): Promise<TransferCommandResult | null> {
+    const record = await this.deps.idempotency.get(key);
+    if (!record) {
+      return null;
+    }
+    if (record.state === "completed" && record.responseStatus !== null && record.responseBody) {
+      return {
+        httpStatus: record.responseStatus,
+        body: JSON.parse(record.responseBody) as Record<string, unknown>,
+        replayed: true,
+      };
+    }
+    if (record.state !== "in_progress") {
+      return null;
+    }
+
+    const transferId = record.transferId ?? this.newTransferId(key);
+    const existing = await this.deps.transfers.getById(transferId);
+    if (!existing) {
+      try {
+        const result = await this.execute(request, key);
+        await this.completeKey(key, result);
+        return { ...result, replayed: true };
+      } catch (error) {
+        if (error instanceof RailReferencePersistError) {
+          throw error;
+        }
+        const mapped = this.mapError(error);
+        await this.completeKey(key, mapped);
+        return mapped;
+      }
+    }
+
+    return this.finishExistingTransfer(key, existing);
+  }
+
+  private async finishExistingTransfer(key: string, transfer: TransferRecord): Promise<TransferCommandResult> {
+    const locked = await this.deps.posting.lockTransferForOutcome({
+      transferId: transfer.id,
+      lockAccountIds:
+        transfer.destinationAccountId !== null
+          ? [transfer.sourceAccountId, transfer.destinationAccountId]
+          : [transfer.sourceAccountId],
+    });
+
+    if (locked.status === "failed") {
+      const result = {
+        httpStatus: 502,
+        body: { error: { code: "RAIL_SUBMIT_FAILED", message: "rail simulator rejected the submission" } },
+        replayed: true,
+      };
+      await this.completeKey(key, result, locked.id);
+      return result;
+    }
+
+    if (locked.status === "cancelled") {
+      await this.deps.rails.cancel({
+        transferId: locked.id,
+        railReference: locked.railReference,
+      });
+      const result = { httpStatus: 201, body: serializeTransfer(locked), replayed: true };
+      await this.completeKey(key, result);
+      return result;
+    }
+
+    if (locked.rail === "book" || locked.status === "completed" || isTerminalTransferStatus(locked.status)) {
+      const result = { httpStatus: 201, body: serializeTransfer(locked), replayed: true };
+      await this.completeKey(key, result);
+      return result;
+    }
+
+    let current = locked;
+    if (!current.railReference && (current.rail === "eft" || current.rail === "interac")) {
+      try {
+        const submitted = await this.deps.rails.submit(
+          {
+            id: current.id,
+            rail: current.rail,
+            direction: current.direction,
+            amountCents: current.amountCents,
+            currency: "CAD",
+            deliveryMode:
+              current.rail === "interac"
+                ? current.interacDeliveryMode === "autodeposit"
+                  ? "autodeposit"
+                  : "security_question"
+                : undefined,
+          },
+          key,
+        );
+        current = await this.persistRailReference(current, submitted.railReference);
+      } catch (error) {
+        if (error instanceof RailReferencePersistError) {
+          throw error;
+        }
+        if (current.rail === "interac") {
+          const released = await this.releaseFailedInterac(current, error);
+          if (!released) {
+            const latest = await this.deps.transfers.getById(current.id);
+            if (latest?.railReference) {
+              current = latest;
+            } else if (latest?.status === "failed") {
+              const result = {
+                httpStatus: 502,
+                body: { error: { code: "RAIL_SUBMIT_FAILED", message: "rail simulator rejected the submission" } },
+                replayed: true,
+              };
+              await this.completeKey(key, result, current.id);
+              return result;
+            } else {
+              throw error;
+            }
+          } else {
+            const result = {
+              httpStatus: 502,
+              body: { error: { code: "RAIL_SUBMIT_FAILED", message: "rail simulator rejected the submission" } },
+              replayed: true,
+            };
+            await this.completeKey(key, result, current.id);
+            return result;
+          }
+        } else {
+          await this.releaseFailedEft(current, error);
+          const result = {
+            httpStatus: 502,
+            body: { error: { code: "RAIL_SUBMIT_FAILED", message: "rail simulator rejected the submission" } },
+            replayed: true,
+          };
+          await this.completeKey(key, result, current.id);
+          return result;
+        }
+      }
+    }
+
+    if (current.status !== "pending") {
+      if (current.status === "cancelled" || current.status === "failed") {
+        await this.deps.rails.cancel({
+          transferId: current.id,
+          railReference: current.railReference,
+        });
+      }
+      if (current.status === "failed") {
+        const result = {
+          httpStatus: 502,
+          body: { error: { code: "RAIL_SUBMIT_FAILED", message: "rail simulator rejected the submission" } },
+          replayed: true,
+        };
+        await this.completeKey(key, result, current.id);
+        return result;
+      }
+    }
+
+    const result = { httpStatus: 201, body: serializeTransfer(current), replayed: true };
+    await this.completeKey(key, result);
+    return result;
+  }
+
+  private async completeKey(
+    key: string,
+    result: TransferCommandResult,
+    transferId?: string | null,
+  ): Promise<void> {
+    await this.deps.idempotency.complete(key, {
+      transferId: transferId ?? (typeof result.body.id === "string" ? result.body.id : null),
+      responseStatus: result.httpStatus,
+      responseBody: JSON.stringify(result.body),
+    });
   }
 
   private async persistRailReference(transfer: TransferRecord, railReference: string): Promise<TransferRecord> {
@@ -611,7 +800,7 @@ export class TransferService {
     return this.deps.now?.() ?? new Date();
   }
 
-  private newTransferId(): string {
-    return this.deps.newTransferId?.() ?? `tr_${crypto.randomUUID()}`;
+  private newTransferId(idempotencyKey: string): string {
+    return this.deps.newTransferId?.() ?? transferIdForKey(idempotencyKey);
   }
 }

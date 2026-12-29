@@ -135,6 +135,7 @@ export interface LockedTransferPost {
   };
   transfer: TransferRecord;
   ledgerDraft: LedgerTransactionDraft;
+  idempotencyKey: string;
 }
 
 export interface LockedTransferCancel {

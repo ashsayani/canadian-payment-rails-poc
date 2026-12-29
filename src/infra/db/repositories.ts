@@ -313,6 +313,19 @@ export class DrizzleTransferPostingRepository implements TransferPostingReposito
         }
       }
 
+      const existingTransfer = await tx
+        .select({ id: transfers.id })
+        .from(transfers)
+        .where(eq(transfers.id, input.transfer.id))
+        .limit(1);
+      if (existingTransfer[0]) {
+        await tx
+          .update(idempotencyKeys)
+          .set({ transferId: input.transfer.id })
+          .where(and(eq(idempotencyKeys.key, input.idempotencyKey), eq(idempotencyKeys.state, "in_progress")));
+        return;
+      }
+
       if (input.fundsCheck) {
         const entryRows = await tx
           .select()
@@ -366,6 +379,11 @@ export class DrizzleTransferPostingRepository implements TransferPostingReposito
           createdAt,
         })),
       );
+
+      await tx
+        .update(idempotencyKeys)
+        .set({ transferId: input.transfer.id })
+        .where(and(eq(idempotencyKeys.key, input.idempotencyKey), eq(idempotencyKeys.state, "in_progress")));
     });
   }
 
