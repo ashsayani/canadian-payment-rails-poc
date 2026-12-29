@@ -105,25 +105,61 @@ export class LocalCanadianRailSimulator implements RailGateway {
       throw error;
     }
 
+    const stored = await this.findByTransfer(transfer.id, railReference);
+    if (stored?.state === "cancelled") {
+      return { railReference: stored.railReference, status: "pending" };
+    }
+
     return { railReference, status: "pending" };
   }
 
   async cancel(transfer: RailCancelTransfer): Promise<void> {
     const existing = await this.findByTransfer(transfer.transferId, transfer.railReference);
-    if (!existing) {
+    if (existing) {
+      if (existing.state === "cancelled") {
+        return;
+      }
+      await this.db
+        .update(simulatorTransfers)
+        .set({
+          state: "cancelled",
+          autoOutcome: null,
+          deliverAt: null,
+        })
+        .where(eq(simulatorTransfers.railReference, existing.railReference));
       return;
     }
-    if (existing.state === "cancelled") {
-      return;
-    }
-    await this.db
-      .update(simulatorTransfers)
-      .set({
+
+    const now = this.options.now?.() ?? new Date();
+    try {
+      await this.db.insert(simulatorTransfers).values({
+        railReference: `sim_cancel_${transfer.transferId}`,
+        transferId: transfer.transferId,
+        idempotencyKey: `cancel:${transfer.transferId}`,
+        rail: "interac",
+        direction: "credit",
         state: "cancelled",
         autoOutcome: null,
         deliverAt: null,
-      })
-      .where(eq(simulatorTransfers.railReference, existing.railReference));
+        createdAt: now,
+      });
+    } catch (error) {
+      const raced = await this.findByTransfer(transfer.transferId, transfer.railReference);
+      if (raced) {
+        if (raced.state !== "cancelled") {
+          await this.db
+            .update(simulatorTransfers)
+            .set({
+              state: "cancelled",
+              autoOutcome: null,
+              deliverAt: null,
+            })
+            .where(eq(simulatorTransfers.railReference, raced.railReference));
+        }
+        return;
+      }
+      throw error;
+    }
   }
 
   async countTransfers(): Promise<number> {

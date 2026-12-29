@@ -22,6 +22,7 @@ import type {
   LedgerRepository,
   LedgerTransactionRecord,
   LockedTransferCancel,
+  LockedTransferFail,
   LockedTransferPost,
   TransferPatch,
   TransferPostingRepository,
@@ -397,25 +398,35 @@ export class DrizzleTransferPostingRepository implements TransferPostingReposito
         throw new TransferNotPendingError();
       }
 
-      await tx.insert(ledgerTransactions).values({
-        id: transactionId,
-        transferId: validated.transferId,
-        kind: validated.kind,
-        description: validated.description,
-        createdAt,
-      });
-      await tx.insert(ledgerEntries).values(
-        validated.entries.map((entry) => ({
-          id: newId("le"),
-          ledgerTransactionId: transactionId,
-          accountId: entry.accountId,
-          direction: entry.direction,
-          layer: entry.layer,
-          amountCents: entry.amountCents,
-          currency: entry.currency,
+      const existingRelease = await tx
+        .select({ id: ledgerTransactions.id })
+        .from(ledgerTransactions)
+        .where(
+          and(eq(ledgerTransactions.transferId, input.transferId), eq(ledgerTransactions.kind, "hold_release")),
+        )
+        .limit(1);
+
+      if (!existingRelease[0]) {
+        await tx.insert(ledgerTransactions).values({
+          id: transactionId,
+          transferId: validated.transferId,
+          kind: validated.kind,
+          description: validated.description,
           createdAt,
-        })),
-      );
+        });
+        await tx.insert(ledgerEntries).values(
+          validated.entries.map((entry) => ({
+            id: newId("le"),
+            ledgerTransactionId: transactionId,
+            accountId: entry.accountId,
+            direction: entry.direction,
+            layer: entry.layer,
+            amountCents: entry.amountCents,
+            currency: entry.currency,
+            createdAt,
+          })),
+        );
+      }
 
       await tx
         .update(transfers)
@@ -428,6 +439,82 @@ export class DrizzleTransferPostingRepository implements TransferPostingReposito
         throw new TransferNotFoundError(input.transferId);
       }
       return toTransfer(cancelled);
+    });
+  }
+
+  async failLockedTransfer(input: LockedTransferFail): Promise<TransferRecord> {
+    const validated = buildLedgerTransaction(input.ledgerDraft);
+    const lockIds = [...new Set(input.lockAccountIds)].sort();
+    const transactionId = newId("ltx");
+    const createdAt = input.failedAt;
+
+    return this.db.transaction(async (tx) => {
+      for (const accountId of lockIds) {
+        const locked = await tx.execute(sql`SELECT id FROM accounts WHERE id = ${accountId} FOR UPDATE`);
+        if (locked.rows.length === 0) {
+          throw new AccountNotFoundError(accountId);
+        }
+      }
+
+      const lockedTransfer = await tx.execute(
+        sql`SELECT id, status FROM transfers WHERE id = ${input.transferId} FOR UPDATE`,
+      );
+      const row = lockedTransfer.rows[0] as { id: string; status: string } | undefined;
+      if (!row) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+      if (row.status !== "pending") {
+        const current = await tx.select().from(transfers).where(eq(transfers.id, input.transferId)).limit(1);
+        if (!current[0]) {
+          throw new TransferNotFoundError(input.transferId);
+        }
+        return toTransfer(current[0]);
+      }
+
+      const existingRelease = await tx
+        .select({ id: ledgerTransactions.id })
+        .from(ledgerTransactions)
+        .where(
+          and(eq(ledgerTransactions.transferId, input.transferId), eq(ledgerTransactions.kind, "hold_release")),
+        )
+        .limit(1);
+
+      if (!existingRelease[0]) {
+        await tx.insert(ledgerTransactions).values({
+          id: transactionId,
+          transferId: validated.transferId,
+          kind: validated.kind,
+          description: validated.description,
+          createdAt,
+        });
+        await tx.insert(ledgerEntries).values(
+          validated.entries.map((entry) => ({
+            id: newId("le"),
+            ledgerTransactionId: transactionId,
+            accountId: entry.accountId,
+            direction: entry.direction,
+            layer: entry.layer,
+            amountCents: entry.amountCents,
+            currency: entry.currency,
+            createdAt,
+          })),
+        );
+      }
+
+      await tx
+        .update(transfers)
+        .set({
+          status: "failed",
+          failureReason: input.failureReason,
+          updatedAt: createdAt,
+        })
+        .where(eq(transfers.id, input.transferId));
+
+      const updated = await tx.select().from(transfers).where(eq(transfers.id, input.transferId)).limit(1);
+      if (!updated[0]) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+      return toTransfer(updated[0]);
     });
   }
 }

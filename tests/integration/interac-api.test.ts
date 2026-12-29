@@ -126,6 +126,21 @@ describe("AC-3.1 Interac credit by email or mobile", () => {
     expect(stored?.counterparty_phone).toBe("4165550100");
   });
 
+  it("AC-3.1 accepts a valid mobile when email is an empty string", async () => {
+    const response = await postJson(
+      interacCreditBody({
+        amountCents: 1600,
+        counterparty: { name: "Demo Recipient", email: "", mobile: "4165550199" },
+      }),
+      "ac-3-1-blank-email-mobile",
+    );
+    expect(response.status).toBe(201);
+    expect(response.json.status).toBe("pending");
+    const stored = await transferRow(String(response.json.id));
+    expect(stored?.counterparty_phone).toBe("4165550199");
+    expect(stored?.counterparty_email).toBeNull();
+  });
+
   it("AC-3.1 Interac credit by +1 mobile succeeds the same way", async () => {
     const before = await accountById("acct_reserve");
     const response = await postJson(
@@ -449,6 +464,46 @@ describe("AC-3.6 Cancel a pending Interac transfer", () => {
       [created.json.id],
     );
     expect(Number(releases.rows[0]?.count ?? 0)).toBe(1);
+  });
+
+  it("AC-3.6 retrying cancel on an already cancelled transfer still stops simulator delivery", async () => {
+    const created = await postJson(
+      interacCreditBody({ amountCents: 1750, deliveryMode: "autodeposit" }),
+      "ac-3-6-cancel-retry",
+    );
+    expect(created.status).toBe(201);
+    const first = await cancelTransfer(String(created.json.id));
+    expect(first.status).toBe(200);
+
+    const retry = await cancelTransfer(String(created.json.id));
+    expect(retry.status).toBe(409);
+    expect((retry.json.error as { code: string }).code).toBe("TRANSFER_NOT_PENDING");
+
+    const sim = await simulatorRow(String(created.json.id));
+    expect(sim?.state).toBe("cancelled");
+    expect(sim?.auto_outcome).toBeNull();
+    expect(sim?.deliver_at).toBeNull();
+  });
+
+  it("AC-3.6 simulator cancel before submit leaves no live scheduled delivery", async () => {
+    const { rails } = createServices();
+    await rails.cancel({ transferId: "tr_cancel_before_submit", railReference: null });
+    const submitted = await rails.submit(
+      {
+        id: "tr_cancel_before_submit",
+        rail: "interac",
+        direction: "credit",
+        amountCents: 1100,
+        currency: "CAD",
+        deliveryMode: "autodeposit",
+      },
+      "ac-3-6-cancel-before-submit",
+    );
+    expect(submitted.railReference).toBeTruthy();
+    const sim = await simulatorRow("tr_cancel_before_submit");
+    expect(sim?.state).toBe("cancelled");
+    expect(sim?.auto_outcome).toBeNull();
+    expect(sim?.deliver_at).toBeNull();
   });
 });
 

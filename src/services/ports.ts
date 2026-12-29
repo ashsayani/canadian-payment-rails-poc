@@ -144,9 +144,18 @@ export interface LockedTransferCancel {
   cancelledAt: Date;
 }
 
+export interface LockedTransferFail {
+  transferId: string;
+  lockAccountIds: string[];
+  ledgerDraft: LedgerTransactionDraft;
+  failedAt: Date;
+  failureReason: string;
+}
+
 export interface TransferPostingRepository {
   postLockedTransfer(input: LockedTransferPost): Promise<void>;
   cancelLockedTransfer(input: LockedTransferCancel): Promise<TransferRecord>;
+  failLockedTransfer(input: LockedTransferFail): Promise<TransferRecord>;
 }
 
 export interface IdempotencyRepository {

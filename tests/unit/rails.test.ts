@@ -125,6 +125,21 @@ describe("AC-2.3 and AC-2.5 Zod transfer union", () => {
       expect(parsed.counterparty.email).toBe("demo@example.com");
     }
   });
+
+  it("AC-3.1 accepts a valid mobile when email is blank", () => {
+    const parsed = parseCreateTransferRequest({
+      rail: "interac",
+      direction: "credit",
+      amountCents: 1000,
+      sourceAccountId: "acct_operating",
+      counterparty: { name: "Demo", email: "", mobile: "4165550100" },
+    });
+    expect(parsed.rail).toBe("interac");
+    if (parsed.rail === "interac") {
+      expect(parsed.counterparty.mobile).toBe("4165550100");
+      expect(parsed.counterparty.email).toBeUndefined();
+    }
+  });
 });
 
 describe("AC-3.1 and AC-3.3 Interac validators", () => {
