@@ -6,6 +6,7 @@ import {
   IdempotencyKeyRequiredError,
   IdempotencyKeyReusedError,
   RailSubmitFailedError,
+  TransferNotFoundError,
   ValidationFailedError,
 } from "../domain/errors";
 import {
@@ -22,6 +23,7 @@ import {
   type BookTransferRequest,
   type CreateTransferRequest,
   type EftTransferRequest,
+  type InteracTransferRequest,
 } from "../domain/transfer-request";
 import type {
   AccountRepository,
@@ -78,7 +80,22 @@ function serializeTransfer(transfer: TransferRecord): Record<string, unknown> {
   if (transfer.railReference) {
     body.railReference = transfer.railReference;
   }
-  if (transfer.counterpartyName || transfer.counterpartyRouting || transfer.counterpartyAccount) {
+  if (transfer.interacDeliveryMode) {
+    body.deliveryMode = transfer.interacDeliveryMode;
+  }
+  if (transfer.rail === "interac") {
+    const counterparty: Record<string, unknown> = {};
+    if (transfer.counterpartyName) {
+      counterparty.name = transfer.counterpartyName;
+    }
+    if (transfer.counterpartyEmail) {
+      counterparty.email = transfer.counterpartyEmail;
+    }
+    if (transfer.counterpartyPhone) {
+      counterparty.mobile = transfer.counterpartyPhone;
+    }
+    body.counterparty = counterparty;
+  } else if (transfer.counterpartyName || transfer.counterpartyRouting || transfer.counterpartyAccount) {
     body.counterparty = {
       name: transfer.counterpartyName,
       routingNumber: transfer.counterpartyRouting,
@@ -209,7 +226,37 @@ export class TransferService {
     if (request.rail === "book") {
       return this.createBook(request);
     }
-    throw new ValidationFailedError("Interac origination is not available until Day 3");
+    return this.createInterac(request, idempotencyKey);
+  }
+
+  async cancel(transferId: string): Promise<TransferCommandResult> {
+    const existing = await this.deps.transfers.getById(transferId);
+    if (!existing) {
+      throw new TransferNotFoundError(transferId);
+    }
+    if (existing.rail !== "interac") {
+      throw new ValidationFailedError("only pending Interac transfers can be cancelled");
+    }
+
+    const cancelled = await this.deps.posting.cancelLockedTransfer({
+      transferId,
+      lockAccountIds: [existing.sourceAccountId],
+      cancelledAt: this.now(),
+      ledgerDraft: buildPendingOutHoldRelease({
+        customerAccountId: existing.sourceAccountId,
+        clearingAccountId: SYSTEM_ACCOUNT_IDS.interacClearing,
+        amountCents: existing.amountCents,
+        transferId: existing.id,
+        description: `Release Interac credit hold ${existing.id}`,
+      }),
+    });
+
+    await this.deps.rails.cancel({
+      transferId: cancelled.id,
+      railReference: cancelled.railReference,
+    });
+
+    return { httpStatus: 200, body: serializeTransfer(cancelled), replayed: false };
   }
 
   private async createEft(request: EftTransferRequest, idempotencyKey: string): Promise<TransferCommandResult> {
@@ -288,6 +335,72 @@ export class TransferService {
     }
   }
 
+  private async createInterac(
+    request: InteracTransferRequest,
+    idempotencyKey: string,
+  ): Promise<TransferCommandResult> {
+    const source = await this.requireCustomerAccount(request.sourceAccountId);
+
+    const createdAt = this.now();
+    const transfer: TransferRecord = {
+      id: this.newTransferId(),
+      rail: "interac",
+      direction: "credit",
+      amountCents: request.amountCents,
+      currency: "CAD",
+      sourceAccountId: source.id,
+      destinationAccountId: null,
+      counterpartyName: request.counterparty.name,
+      counterpartyRouting: null,
+      counterpartyAccount: null,
+      counterpartyEmail: request.counterparty.email ?? null,
+      counterpartyPhone: request.counterparty.mobile ?? null,
+      cpaTransactionCode: null,
+      interacDeliveryMode: request.deliveryMode,
+      status: "pending",
+      returnCode: null,
+      railReference: null,
+      failureReason: null,
+      createdAt,
+      updatedAt: createdAt,
+    };
+
+    await this.deps.posting.postLockedTransfer({
+      lockAccountIds: [source.id],
+      fundsCheck: { accountId: source.id, amountCents: request.amountCents },
+      transfer,
+      ledgerDraft: buildPendingOutHold({
+        customerAccountId: source.id,
+        clearingAccountId: SYSTEM_ACCOUNT_IDS.interacClearing,
+        amountCents: request.amountCents,
+        transferId: transfer.id,
+        description: `Interac credit hold ${transfer.id}`,
+      }),
+    });
+
+    try {
+      const submitted = await this.deps.rails.submit(
+        {
+          id: transfer.id,
+          rail: "interac",
+          direction: "credit",
+          amountCents: transfer.amountCents,
+          currency: "CAD",
+          deliveryMode: request.deliveryMode,
+        },
+        idempotencyKey,
+      );
+      const updated = await this.deps.transfers.update(transfer.id, {
+        railReference: submitted.railReference,
+        updatedAt: this.now(),
+      });
+      return { httpStatus: 201, body: serializeTransfer(updated), replayed: false };
+    } catch (error) {
+      await this.releaseFailedInterac(transfer, error);
+      throw new RailSubmitFailedError();
+    }
+  }
+
   private async createBook(request: BookTransferRequest): Promise<TransferCommandResult> {
     const source = await this.requireCustomerAccount(request.sourceAccountId);
     const destination = await this.requireCustomerAccount(request.destinationAccountId);
@@ -330,6 +443,24 @@ export class TransferService {
     });
 
     return { httpStatus: 201, body: serializeTransfer(transfer), replayed: false };
+  }
+
+  private async releaseFailedInterac(transfer: TransferRecord, cause: unknown): Promise<void> {
+    const reason = cause instanceof Error ? cause.message : "rail submit failed";
+    await this.deps.ledger.postTransaction(
+      buildPendingOutHoldRelease({
+        customerAccountId: transfer.sourceAccountId,
+        clearingAccountId: SYSTEM_ACCOUNT_IDS.interacClearing,
+        amountCents: transfer.amountCents,
+        transferId: transfer.id,
+        description: `Release Interac credit hold ${transfer.id}`,
+      }),
+    );
+    await this.deps.transfers.update(transfer.id, {
+      status: "failed",
+      failureReason: reason,
+      updatedAt: this.now(),
+    });
   }
 
   private async releaseFailedEft(transfer: TransferRecord, cause: unknown): Promise<void> {

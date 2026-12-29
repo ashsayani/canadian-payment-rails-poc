@@ -1,5 +1,11 @@
 import { and, asc, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
-import { AccountNotFoundError, InsufficientFundsError } from "../../domain/errors";
+import {
+  AccountNotFoundError,
+  InsufficientFundsError,
+  TransferNotFoundError,
+  TransferNotPendingError,
+  ValidationFailedError,
+} from "../../domain/errors";
 import { assertCad } from "../../domain/money";
 import {
   buildLedgerTransaction,
@@ -15,6 +21,7 @@ import type {
   LedgerListFilters,
   LedgerRepository,
   LedgerTransactionRecord,
+  LockedTransferCancel,
   LockedTransferPost,
   TransferPatch,
   TransferPostingRepository,
@@ -357,6 +364,70 @@ export class DrizzleTransferPostingRepository implements TransferPostingReposito
           createdAt,
         })),
       );
+    });
+  }
+
+  async cancelLockedTransfer(input: LockedTransferCancel): Promise<TransferRecord> {
+    const validated = buildLedgerTransaction(input.ledgerDraft);
+    const lockIds = [...new Set(input.lockAccountIds)].sort();
+    const transactionId = newId("ltx");
+    const createdAt = input.cancelledAt;
+
+    return this.db.transaction(async (tx) => {
+      for (const accountId of lockIds) {
+        const locked = await tx.execute(sql`SELECT id FROM accounts WHERE id = ${accountId} FOR UPDATE`);
+        if (locked.rows.length === 0) {
+          throw new AccountNotFoundError(accountId);
+        }
+      }
+
+      const lockedTransfer = await tx.execute(
+        sql`SELECT id, rail, status, source_account_id FROM transfers WHERE id = ${input.transferId} FOR UPDATE`,
+      );
+      const row = lockedTransfer.rows[0] as
+        | { id: string; rail: string; status: string; source_account_id: string }
+        | undefined;
+      if (!row) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+      if (row.rail !== "interac") {
+        throw new ValidationFailedError("only pending Interac transfers can be cancelled");
+      }
+      if (row.status !== "pending") {
+        throw new TransferNotPendingError();
+      }
+
+      await tx.insert(ledgerTransactions).values({
+        id: transactionId,
+        transferId: validated.transferId,
+        kind: validated.kind,
+        description: validated.description,
+        createdAt,
+      });
+      await tx.insert(ledgerEntries).values(
+        validated.entries.map((entry) => ({
+          id: newId("le"),
+          ledgerTransactionId: transactionId,
+          accountId: entry.accountId,
+          direction: entry.direction,
+          layer: entry.layer,
+          amountCents: entry.amountCents,
+          currency: entry.currency,
+          createdAt,
+        })),
+      );
+
+      await tx
+        .update(transfers)
+        .set({ status: "cancelled", updatedAt: createdAt })
+        .where(eq(transfers.id, input.transferId));
+
+      const updated = await tx.select().from(transfers).where(eq(transfers.id, input.transferId)).limit(1);
+      const cancelled = updated[0];
+      if (!cancelled) {
+        throw new TransferNotFoundError(input.transferId);
+      }
+      return toTransfer(cancelled);
     });
   }
 }

@@ -11,7 +11,12 @@ import {
   assertCpaTransactionCode,
   assertEftAccountNumber,
 } from "./rails/eft";
-import { rejectInteracUntilDay3 } from "./rails/interac";
+import {
+  assertInteracContact,
+  assertInteracCredit,
+  assertInteracRejectsBankNumbers,
+  resolveInteracDeliveryMode,
+} from "./rails/interac";
 
 export const cents = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const caCpa = z.string().regex(/^0\d{8}$/, "ca_cpa routing is 0 + institution(3) + transit(5)");
@@ -87,6 +92,14 @@ function inspectEftFields(body: Record<string, unknown>): void {
   assertCpaTransactionCode(body.cpaTransactionCode);
 }
 
+function inspectInteracFields(body: Record<string, unknown>): void {
+  assertInteracCredit(body.direction);
+  const counterparty = asRecord(body.counterparty);
+  assertInteracRejectsBankNumbers(counterparty);
+  assertInteracContact(counterparty);
+  resolveInteracDeliveryMode(body.deliveryMode);
+}
+
 function mapZodError(error: z.ZodError, body: unknown): never {
   const record = asRecord(body);
   if (record?.rail === "eft") {
@@ -132,7 +145,7 @@ export function parseCreateTransferRequest(body: unknown): CreateTransferRequest
   }
 
   if (record.rail === "interac") {
-    rejectInteracUntilDay3();
+    inspectInteracFields(record);
   }
 
   const parsed = createTransfer.safeParse(body);
