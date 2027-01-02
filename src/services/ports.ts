@@ -73,6 +73,7 @@ export interface TransferPatch {
   status?: TransferStatus;
   railReference?: string | null;
   failureReason?: string | null;
+  returnCode?: string | null;
   updatedAt: Date;
 }
 
@@ -184,4 +185,76 @@ export interface IdempotencyRepository {
 export interface RailGateway {
   submit(transfer: RailSubmitTransfer, idempotencyKey: string): Promise<RailSubmitResult>;
   cancel(transfer: RailCancelTransfer): Promise<void>;
+  dropScheduledEvents(transferId: string): Promise<void>;
+}
+
+export type WebhookEventOutcome = "applied" | "ignored" | "unmatched";
+
+export interface WebhookEventRecord {
+  eventId: string;
+  eventName: string;
+  railReference: string | null;
+  transferId: string | null;
+  payload: string;
+  outcome: WebhookEventOutcome;
+  receivedAt: Date;
+  processedAt: Date | null;
+}
+
+export interface IncomingWebhookEvent {
+  eventId: string;
+  eventName: string;
+  railReference: string | null;
+  transferId: string | null;
+  payload: string;
+  returnCode: string | null;
+  failureReason: string | null;
+  receivedAt: Date;
+}
+
+export interface WebhookProcessResult {
+  duplicate: boolean;
+  outcome: WebhookEventOutcome | "duplicate";
+  transferId: string | null;
+}
+
+export interface WebhookProcessingRepository {
+  processIncoming(event: IncomingWebhookEvent): Promise<WebhookProcessResult>;
+  reconcileUnmatched(input: { transferId: string; railReference: string; processedAt: Date }): Promise<void>;
+  getByEventId(eventId: string): Promise<WebhookEventRecord | null>;
+}
+
+export interface SimulatorEventView {
+  eventId: string;
+  railReference: string;
+  transferId: string;
+  eventName: string;
+  payload: string;
+  status: string;
+  signatureMode: string;
+  deliverAt: Date;
+  createdAt: Date;
+  deliveries: Array<{
+    id: string;
+    attempt: number;
+    signatureMode: string;
+    responseStatus: number | null;
+    deliveredAt: Date;
+  }>;
+}
+
+export interface SimulatorTriggerInput {
+  transferId: string;
+  outcome: "completed" | "returned" | "deposited" | "declined" | "expired";
+  returnCode?: "901" | "902" | "903";
+  duplicate: boolean;
+  invalidSignature: boolean;
+  delayMs: number;
+}
+
+export interface SimulatorControl {
+  trigger(input: SimulatorTriggerInput): Promise<{ eventId: string }>;
+  listEvents(): Promise<SimulatorEventView[]>;
+  deliverDue(now?: Date): Promise<{ delivered: number }>;
+  materializeDue(now?: Date): Promise<number>;
 }

@@ -24,6 +24,11 @@ jobs:
           --health-retries 5
     env:
       DATABASE_URL: postgresql://rails:rails@localhost:5432/rails
+      DATABASE_URL_UNPOOLED: postgresql://rails:rails@localhost:5432/rails
+      RAIL_WEBHOOK_SECRET: ci-rail-webhook-secret
+      CRON_SECRET: ci-cron-secret
+      DEMO_CONTROLS_ENABLED: "true"
+      WEBHOOK_BASE_URL: http://127.0.0.1:3000
       SIM_INTERAC_AUTODEPOSIT_DELAY_MS: "0"
       SIM_INTERAC_EXPIRY_MS: "0"
       SIM_EFT_SETTLE_DELAY_MS: "0"

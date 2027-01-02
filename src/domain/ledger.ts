@@ -299,6 +299,98 @@ export function buildPendingInRelease(input: {
   });
 }
 
+export function buildPostedSettlement(input: {
+  customerAccountId: string;
+  clearingAccountId: string;
+  amountCents: unknown;
+  direction: "credit" | "debit";
+  transferId?: string | null;
+  description?: string;
+}): LedgerTransactionDraft {
+  const amountCents = assertPositiveCents(input.amountCents);
+  const outgoing = input.direction === "credit";
+  return buildLedgerTransaction({
+    transferId: input.transferId ?? null,
+    kind: "settlement",
+    description: input.description ?? `Settle transfer for ${input.customerAccountId}`,
+    entries: outgoing
+      ? [
+          {
+            accountId: input.customerAccountId,
+            direction: "debit",
+            layer: "posted",
+            amountCents,
+          },
+          {
+            accountId: input.clearingAccountId,
+            direction: "credit",
+            layer: "posted",
+            amountCents,
+          },
+        ]
+      : [
+          {
+            accountId: input.clearingAccountId,
+            direction: "debit",
+            layer: "posted",
+            amountCents,
+          },
+          {
+            accountId: input.customerAccountId,
+            direction: "credit",
+            layer: "posted",
+            amountCents,
+          },
+        ],
+  });
+}
+
+export function buildPostedReversal(input: {
+  customerAccountId: string;
+  clearingAccountId: string;
+  amountCents: unknown;
+  direction: "credit" | "debit";
+  transferId?: string | null;
+  description?: string;
+}): LedgerTransactionDraft {
+  const amountCents = assertPositiveCents(input.amountCents);
+  const outgoing = input.direction === "credit";
+  return buildLedgerTransaction({
+    transferId: input.transferId ?? null,
+    kind: "reversal",
+    description: input.description ?? `Reverse settled transfer for ${input.customerAccountId}`,
+    entries: outgoing
+      ? [
+          {
+            accountId: input.customerAccountId,
+            direction: "credit",
+            layer: "posted",
+            amountCents,
+          },
+          {
+            accountId: input.clearingAccountId,
+            direction: "debit",
+            layer: "posted",
+            amountCents,
+          },
+        ]
+      : [
+          {
+            accountId: input.clearingAccountId,
+            direction: "credit",
+            layer: "posted",
+            amountCents,
+          },
+          {
+            accountId: input.customerAccountId,
+            direction: "debit",
+            layer: "posted",
+            amountCents,
+          },
+        ],
+  });
+}
+
 export function buildBookTransfer(input: {
   sourceAccountId: string;
   destinationAccountId: string;

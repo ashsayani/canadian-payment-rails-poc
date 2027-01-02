@@ -1,6 +1,6 @@
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { requireDatabaseUrl } from "./env";
+import { requireDatabaseUrl, requireMigrationDatabaseUrl } from "./env";
 import * as schema from "./schema";
 
 export type Database = NodePgDatabase<typeof schema>;
@@ -28,4 +28,8 @@ export async function closeDb(): Promise<void> {
     pool = undefined;
     db = undefined;
   }
+}
+
+export function createMigrationPool(): Pool {
+  return new Pool({ connectionString: requireMigrationDatabaseUrl() });
 }

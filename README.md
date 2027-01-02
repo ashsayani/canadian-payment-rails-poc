@@ -41,7 +41,7 @@ Implementation and verification stay on separate agents so no single agent grade
 
 ## Local development
 
-1. Copy `.env.example` to `.env` and set `DATABASE_URL` (local Docker Compose uses `postgresql://rails:rails@localhost:5432/rails`).
+1. Copy `.env.example` to `.env` and set `DATABASE_URL` (local Docker Compose uses `postgresql://rails:rails@localhost:5432/rails`). On Neon, use the pooled URL for `DATABASE_URL` and the direct URL for `DATABASE_URL_UNPOOLED` so migrations can run DDL.
 2. Start PostgreSQL: `docker compose up -d`.
 3. Install, migrate, and seed:
 
@@ -50,7 +50,7 @@ npm install
 npm run db:setup
 ```
 
-4. Run the app with `npm run dev`. Day 3 exposes `GET /api/accounts`, `GET /api/ledger`, `POST /api/transfers`, and `POST /api/transfers/:id/cancel`.
+4. Run the app with `npm run dev`. Day 4 exposes `GET /api/accounts`, `GET /api/ledger`, `POST /api/transfers`, `POST /api/transfers/:id/cancel`, `POST /api/webhooks/rail`, `POST`/`GET /api/simulator/events` (when `DEMO_CONTROLS_ENABLED=true`), and `GET /api/cron/deliver-events` (Bearer `CRON_SECRET`).
 
 Useful checks:
 
@@ -63,11 +63,13 @@ npm run build
 npm run test:e2e
 ```
 
-Unset simulator delay variables use non-zero defaults: `SIM_EFT_SETTLE_DELAY_MS=5000`, `SIM_INTERAC_AUTODEPOSIT_DELAY_MS=5000`, and `SIM_INTERAC_EXPIRY_MS=300000`. Tests set the Interac delays to `0`.
+Unset simulator delay variables use non-zero defaults: `SIM_EFT_SETTLE_DELAY_MS=5000`, `SIM_INTERAC_AUTODEPOSIT_DELAY_MS=5000`, and `SIM_INTERAC_EXPIRY_MS=300000`. Tests set the delays to `0` or drive the simulator with `POST /api/simulator/events`.
+
+Due simulator events are claimed with `FOR UPDATE SKIP LOCKED` and delivered as signed HTTP webhooks. Vercel Cron calls `GET /api/cron/deliver-events` once a day on Hobby; the app also delivers immediately after a response when an event is due. Locally, set `SIM_EVENT_POLLER=true` or call the cron route. Idempotent create replays return the original create snapshot (`201 pending`), even if the transfer was later cancelled.
 
 ## Status
 
-Day 1 (KAN-5 / FR-1) adds the Next.js + PostgreSQL foundation, append-only double-entry ledger, derived CAD balances, and the accounts/ledger read APIs. Day 2 (KAN-6 / FR-2, FR-3) adds the `RailGateway` port, `LocalCanadianRailSimulator`, Canadian EFT and Book origination, and `Idempotency-Key` enforcement. Day 3 (KAN-7 / FR-2, FR-3) adds Interac e-Transfer credit origination by email or mobile, Autodeposit vs. security-question delivery, and cancel of a pending Interac transfer. Signed webhooks and demo UI land in later tickets.
+Day 1 (KAN-5 / FR-1) adds the Next.js + PostgreSQL foundation, append-only double-entry ledger, derived CAD balances, and the accounts/ledger read APIs. Day 2 (KAN-6 / FR-2, FR-3) adds the `RailGateway` port, `LocalCanadianRailSimulator`, Canadian EFT and Book origination, and `Idempotency-Key` enforcement. Day 3 (KAN-7 / FR-2, FR-3) adds Interac e-Transfer credit origination by email or mobile, Autodeposit vs. security-question delivery, and cancel of a pending Interac transfer. Day 4 (KAN-8 / FR-4) adds signed webhook settlement, CPA returns, Interac outcomes, simulator triggers, and cron delivery. Demo UI lands on Day 5.
 
 ## License
 

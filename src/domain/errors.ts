@@ -142,3 +142,24 @@ export class RailReferencePersistError extends DomainError {
     this.name = "RailReferencePersistError";
   }
 }
+
+export class InvalidSignatureError extends DomainError {
+  constructor(message = "webhook signature is missing or invalid") {
+    super("INVALID_SIGNATURE", message, 401);
+    this.name = "InvalidSignatureError";
+  }
+}
+
+export class DemoControlsDisabledError extends DomainError {
+  constructor(message = "simulator endpoints are disabled") {
+    super("NOT_FOUND", message, 404);
+    this.name = "DemoControlsDisabledError";
+  }
+}
+
+export class UnauthorizedCronError extends DomainError {
+  constructor(message = "cron authorization failed") {
+    super("UNAUTHORIZED", message, 401);
+    this.name = "UnauthorizedCronError";
+  }
+}

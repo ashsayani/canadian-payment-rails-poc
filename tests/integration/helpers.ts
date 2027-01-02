@@ -1,8 +1,13 @@
 import { GET as getAccounts } from "@/app/api/accounts/route";
+import { GET as cronDeliver } from "@/app/api/cron/deliver-events/route";
+import { GET as getSimulatorEvents, POST as postSimulatorEvents } from "@/app/api/simulator/events/route";
 import { POST as postTransfer } from "@/app/api/transfers/route";
 import { POST as postCancel } from "@/app/api/transfers/[id]/cancel/route";
+import { POST as postWebhook } from "@/app/api/webhooks/rail/route";
 import { deriveAccountBalances } from "@/domain/ledger";
 import { getPool } from "@/infra/db/client";
+import { deliverDueSimulatorEvents } from "@/infra/rail-simulator/schedule-delivery";
+import { signRailWebhook } from "@/infra/rail-simulator/signer";
 
 export interface AccountSnapshot {
   id: string;
@@ -152,6 +157,101 @@ export function interacCreditBody(overrides: Record<string, unknown> = {}): Reco
     },
     ...overrides,
   };
+}
+
+export async function postWebhookRaw(input: {
+  body: string;
+  eventId?: string | null;
+  signature?: string | null;
+}): Promise<{ status: number; json: Record<string, unknown> }> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (input.eventId) {
+    headers.set("x-event-id", input.eventId);
+  }
+  if (input.signature) {
+    headers.set("x-signature", input.signature);
+  }
+  const response = await postWebhook(
+    new Request("http://localhost/api/webhooks/rail", {
+      method: "POST",
+      headers,
+      body: input.body,
+    }),
+  );
+  return { status: response.status, json: (await response.json()) as Record<string, unknown> };
+}
+
+export async function postSignedWebhook(
+  payload: Record<string, unknown>,
+  eventId: string,
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  const body = JSON.stringify(payload);
+  return postWebhookRaw({
+    body,
+    eventId,
+    signature: signRailWebhook(body, process.env.RAIL_WEBHOOK_SECRET ?? ""),
+  });
+}
+
+export async function triggerSimulator(
+  body: unknown,
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  const response = await postSimulatorEvents(
+    new Request("http://localhost/api/simulator/events", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  );
+  return { status: response.status, json: (await response.json()) as Record<string, unknown> };
+}
+
+export async function listSimulatorEvents(): Promise<{ status: number; json: Record<string, unknown> }> {
+  const response = await getSimulatorEvents();
+  return { status: response.status, json: (await response.json()) as Record<string, unknown> };
+}
+
+export async function deliverDue(): Promise<void> {
+  await deliverDueSimulatorEvents();
+}
+
+export async function cronDeliverEvents(
+  authorization?: string,
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  const headers = new Headers();
+  if (authorization) {
+    headers.set("authorization", authorization);
+  }
+  const response = await cronDeliver(
+    new Request("http://localhost/api/cron/deliver-events", { method: "GET", headers }),
+  );
+  return { status: response.status, json: (await response.json()) as Record<string, unknown> };
+}
+
+export async function transferStatus(transferId: string): Promise<{
+  status: string;
+  return_code: string | null;
+  rail_reference: string | null;
+}> {
+  const pool = getPool();
+  const result = await pool.query<{ status: string; return_code: string | null; rail_reference: string | null }>(
+    `SELECT status, return_code, rail_reference FROM transfers WHERE id = $1`,
+    [transferId],
+  );
+  const row = result.rows[0];
+  if (!row) {
+    throw new Error(`transfer ${transferId} was not found`);
+  }
+  return row;
+}
+
+export async function countLedgerKinds(transferId: string, kind: string): Promise<number> {
+  const pool = getPool();
+  const result = await pool.query<{ count: string }>(
+    `SELECT count(*)::text AS count FROM ledger_transactions WHERE transfer_id = $1 AND kind = $2`,
+    [transferId, kind],
+  );
+  return Number(result.rows[0]?.count ?? 0);
 }
 
 export function eftDebitBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {

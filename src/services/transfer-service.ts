@@ -59,6 +59,7 @@ export interface TransferServiceDeps {
   rails: RailGateway;
   now?: () => Date;
   newTransferId?: () => string;
+  reconcileWebhooks?: (transferId: string, railReference: string) => Promise<void>;
 }
 
 function hashRequest(body: unknown): string {
@@ -314,6 +315,7 @@ export class TransferService {
         }),
       });
 
+      await this.deps.rails.dropScheduledEvents(cancelled.id);
       await this.deps.rails.cancel({
         transferId: cancelled.id,
         railReference: cancelled.railReference,
@@ -324,6 +326,7 @@ export class TransferService {
       if (error instanceof TransferNotPendingError) {
         const current = await this.deps.transfers.getById(transferId);
         if (current?.status === "cancelled") {
+          await this.deps.rails.dropScheduledEvents(current.id);
           await this.deps.rails.cancel({
             transferId: current.id,
             railReference: current.railReference,
@@ -349,8 +352,12 @@ export class TransferService {
       lockAccountIds: [existing.sourceAccountId],
     });
 
+    // Settlement, returns, and Interac outcomes arrive only as signed webhooks.
+    // applyOutcome keeps the terminal-state no-op guard and never posts ledger
+    // entries for a pending transfer.
     if (!isPendingTransferStatus(locked.status) || isTerminalTransferStatus(locked.status)) {
       if (locked.status === "cancelled") {
+        await this.deps.rails.dropScheduledEvents(locked.id);
         await this.deps.rails.cancel({
           transferId: locked.id,
           railReference: locked.railReference,
@@ -769,12 +776,14 @@ export class TransferService {
           updatedAt: this.now(),
         });
         if (updated.railReference === railReference) {
+          await this.deps.reconcileWebhooks?.(updated.id, railReference);
           return updated;
         }
       } catch {
         try {
           const current = await this.deps.transfers.getById(transfer.id);
           if (current?.railReference === railReference) {
+            await this.deps.reconcileWebhooks?.(current.id, railReference);
             return current;
           }
         } catch {
@@ -786,6 +795,7 @@ export class TransferService {
     try {
       const current = await this.deps.transfers.getById(transfer.id);
       if (current?.railReference === railReference) {
+        await this.deps.reconcileWebhooks?.(current.id, railReference);
         return current;
       }
     } catch {

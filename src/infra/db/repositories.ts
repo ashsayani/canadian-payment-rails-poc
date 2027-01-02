@@ -266,6 +266,7 @@ export class DrizzleTransferRepository implements TransferRepository {
       status?: TransferRecord["status"];
       railReference?: string | null;
       failureReason?: string | null;
+      returnCode?: string | null;
     } = { updatedAt: patch.updatedAt };
     if (patch.status !== undefined) {
       values.status = patch.status;
@@ -275,6 +276,9 @@ export class DrizzleTransferRepository implements TransferRepository {
     }
     if (patch.failureReason !== undefined) {
       values.failureReason = patch.failureReason;
+    }
+    if (patch.returnCode !== undefined) {
+      values.returnCode = patch.returnCode;
     }
     await this.db.update(transfers).set(values).where(eq(transfers.id, id));
     const updated = await this.getById(id);
