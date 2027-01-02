@@ -400,6 +400,7 @@ describe("KAN-7 carry-overs", () => {
     expect(created.status).toBe(201);
     await deliverDue();
     expect((await transferStatus(String(created.json.id))).status).toBe("completed");
+    process.env.SIM_INTERAC_AUTODEPOSIT_DELAY_MS = "60000";
   });
 
   it("carry-over applyOutcome stays a no-op on pending transfers because settlement is webhook-only", async () => {
