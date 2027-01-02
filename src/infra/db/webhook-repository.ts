@@ -1,4 +1,4 @@
-import { and, eq, or, sql } from "drizzle-orm";
+import { and, asc, eq, or, sql } from "drizzle-orm";
 import { AccountNotFoundError, TransferNotFoundError } from "../../domain/errors";
 import {
   SYSTEM_ACCOUNT_IDS,
@@ -193,7 +193,7 @@ async function lockAccounts(tx: Tx, accountIds: string[]): Promise<void> {
 }
 
 async function findTransfer(
-  tx: Tx,
+  tx: Tx | Database,
   railReference: string | null,
   transferId: string | null,
 ): Promise<TransferRecord | null> {
@@ -283,7 +283,7 @@ export class DrizzleWebhookProcessingRepository implements WebhookProcessingRepo
 
   async processIncoming(event: IncomingWebhookEvent): Promise<WebhookProcessResult> {
     try {
-      return await this.db.transaction(async (tx) => {
+      const result = await this.db.transaction(async (tx) => {
         await tx.insert(webhookEvents).values({
           eventId: event.eventId,
           eventName: event.eventName,
@@ -297,9 +297,21 @@ export class DrizzleWebhookProcessingRepository implements WebhookProcessingRepo
 
         return this.applyStoredEvent(tx, event);
       });
+      if (result.outcome === "unmatched") {
+        await this.reconcileIfReferenceSaved(event, result.transferId);
+        const stored = await this.getByEventId(event.eventId);
+        if (stored && stored.outcome !== "unmatched") {
+          return { duplicate: false, outcome: stored.outcome, transferId: stored.transferId };
+        }
+      }
+      return result;
     } catch (error) {
       if (isUniqueViolation(error)) {
-        return { duplicate: true, outcome: "duplicate", transferId: null };
+        const existing = await this.getByEventId(event.eventId);
+        if (existing?.outcome === "unmatched") {
+          await this.reconcileIfReferenceSaved(event, existing.transferId);
+        }
+        return { duplicate: true, outcome: "duplicate", transferId: existing?.transferId ?? null };
       }
       throw error;
     }
@@ -314,7 +326,8 @@ export class DrizzleWebhookProcessingRepository implements WebhookProcessingRepo
           eq(webhookEvents.outcome, "unmatched"),
           or(eq(webhookEvents.railReference, input.railReference), eq(webhookEvents.transferId, input.transferId)),
         ),
-      );
+      )
+      .orderBy(asc(webhookEvents.receivedAt), asc(webhookEvents.eventId));
 
     for (const row of unmatched) {
       await this.db.transaction(async (tx) => {
@@ -337,6 +350,21 @@ export class DrizzleWebhookProcessingRepository implements WebhookProcessingRepo
         });
       });
     }
+  }
+
+  private async reconcileIfReferenceSaved(
+    event: IncomingWebhookEvent,
+    transferId: string | null,
+  ): Promise<void> {
+    const matched = await findTransfer(this.db, event.railReference, transferId ?? event.transferId);
+    if (!matched?.railReference) {
+      return;
+    }
+    await this.reconcileUnmatched({
+      transferId: matched.id,
+      railReference: matched.railReference,
+      processedAt: event.receivedAt,
+    });
   }
 
   private async applyStoredEvent(tx: Tx, event: IncomingWebhookEvent): Promise<WebhookProcessResult> {

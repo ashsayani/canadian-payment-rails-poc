@@ -214,65 +214,92 @@ export class LocalCanadianRailSimulator implements RailGateway, SimulatorControl
     const deliverAt = new Date(now.getTime() + input.delayMs);
     const signatureMode = input.invalidSignature ? "invalid" : "valid";
 
-    const storedEvent = await this.db
-      .select()
-      .from(simulatorEvents)
-      .where(eq(simulatorEvents.eventId, eventId))
-      .limit(1);
-
-    if (input.duplicate) {
-      const last = storedEvent[0] ?? (await this.latestEvent(existing.railReference));
-      if (!last) {
-        throw new ValidationFailedError("duplicate delivery requires an existing simulator event");
+    const storedEventId = await this.db.transaction(async (tx) => {
+      const locked = await tx.execute(
+        sql`SELECT rail_reference, state FROM simulator_transfers WHERE rail_reference = ${existing.railReference} FOR UPDATE`,
+      );
+      const lockedRow = locked.rows[0] as { rail_reference: string; state: string } | undefined;
+      if (!lockedRow) {
+        throw new TransferNotFoundError(input.transferId);
       }
-      await this.db
-        .update(simulatorEvents)
-        .set({
-          status: "pending",
-          nextAttemptAt: deliverAt,
-          deliverAt,
-          signatureMode,
-          claimedAt: null,
-        })
-        .where(eq(simulatorEvents.eventId, last.eventId));
-      await this.clearAutoSchedule(existing.railReference);
-      if (input.delayMs === 0) {
-        await this.deliverDue(now);
+      if (lockedRow.state === "cancelled") {
+        throw new ValidationFailedError("cancelled transfers cannot emit rail webhooks");
       }
-      return { eventId: last.eventId };
-    }
 
-    if (!storedEvent[0]) {
-      await this.db.insert(simulatorEvents).values({
-        eventId,
-        railReference: existing.railReference,
-        eventName: input.outcome,
-        payload,
-        createdAt: now,
-        deliverAt,
-        nextAttemptAt: deliverAt,
-        status: "pending",
-        signatureMode,
-        attemptCount: 0,
-      });
-    } else {
-      await this.db
-        .update(simulatorEvents)
-        .set({
-          status: "pending",
-          nextAttemptAt: deliverAt,
+      const storedEvent = await tx
+        .select()
+        .from(simulatorEvents)
+        .where(eq(simulatorEvents.eventId, eventId))
+        .limit(1);
+
+      if (input.duplicate) {
+        const last =
+          storedEvent[0] ??
+          (
+            await tx
+              .select()
+              .from(simulatorEvents)
+              .where(eq(simulatorEvents.railReference, existing.railReference))
+              .orderBy(desc(simulatorEvents.createdAt))
+              .limit(1)
+          )[0];
+        if (!last) {
+          throw new ValidationFailedError("duplicate delivery requires an existing simulator event");
+        }
+        await tx
+          .update(simulatorEvents)
+          .set({
+            status: "pending",
+            nextAttemptAt: deliverAt,
+            deliverAt,
+            signatureMode,
+            claimedAt: null,
+          })
+          .where(eq(simulatorEvents.eventId, last.eventId));
+        await tx
+          .update(simulatorTransfers)
+          .set({ autoOutcome: null, deliverAt: null })
+          .where(eq(simulatorTransfers.railReference, existing.railReference));
+        return last.eventId;
+      }
+
+      if (!storedEvent[0]) {
+        await tx.insert(simulatorEvents).values({
+          eventId,
+          railReference: existing.railReference,
+          eventName: input.outcome,
+          payload,
+          createdAt: now,
           deliverAt,
+          nextAttemptAt: deliverAt,
+          status: "pending",
           signatureMode,
-          claimedAt: null,
-        })
-        .where(eq(simulatorEvents.eventId, eventId));
-    }
+          attemptCount: 0,
+        });
+      } else {
+        await tx
+          .update(simulatorEvents)
+          .set({
+            status: "pending",
+            nextAttemptAt: deliverAt,
+            deliverAt,
+            signatureMode,
+            claimedAt: null,
+          })
+          .where(eq(simulatorEvents.eventId, eventId));
+      }
 
-    await this.clearAutoSchedule(existing.railReference);
+      await tx
+        .update(simulatorTransfers)
+        .set({ autoOutcome: null, deliverAt: null })
+        .where(eq(simulatorTransfers.railReference, existing.railReference));
+      return eventId;
+    });
+
     if (input.delayMs === 0) {
       await this.deliverDue(now);
     }
-    return { eventId };
+    return { eventId: storedEventId };
   }
 
   async listEvents(): Promise<SimulatorEventView[]> {

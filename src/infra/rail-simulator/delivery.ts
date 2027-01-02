@@ -68,8 +68,9 @@ export async function materializeDueSimulatorEvents(db: Database, now: Date): Pr
           currency: "CAD",
         },
       });
-      try {
-        await tx.insert(simulatorEvents).values({
+      const inserted = await tx
+        .insert(simulatorEvents)
+        .values({
           eventId,
           railReference: row.rail_reference,
           eventName: row.auto_outcome,
@@ -80,10 +81,11 @@ export async function materializeDueSimulatorEvents(db: Database, now: Date): Pr
           status: "pending",
           signatureMode: "valid",
           attemptCount: 0,
-        });
+        })
+        .onConflictDoNothing()
+        .returning({ eventId: simulatorEvents.eventId });
+      if (inserted[0]) {
         created += 1;
-      } catch {
-        // Event already stored for this auto outcome.
       }
       await tx
         .update(simulatorTransfers)
@@ -94,12 +96,19 @@ export async function materializeDueSimulatorEvents(db: Database, now: Date): Pr
   });
 }
 
-export async function deliverDueEvents(options: DeliverDueEventsOptions): Promise<{ delivered: number }> {
-  const now = options.now?.() ?? new Date();
-  await materializeDueSimulatorEvents(options.db, now);
+function deliverySucceeded(signatureMode: string, responseStatus: number | null): boolean {
+  if (responseStatus === null) {
+    return false;
+  }
+  if (signatureMode === "invalid") {
+    return responseStatus === 401 || (responseStatus >= 200 && responseStatus < 300);
+  }
+  return responseStatus >= 200 && responseStatus < 300;
+}
 
+async function claimDueEvents(db: Database, now: Date) {
   const leaseExpiry = new Date(now.getTime() - CLAIM_LEASE_MS);
-  const claimed = await options.db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     return tx.execute(sql`
       UPDATE simulator_events
       SET status = 'delivering',
@@ -119,61 +128,77 @@ export async function deliverDueEvents(options: DeliverDueEventsOptions): Promis
       RETURNING event_id, payload, signature_mode, attempt_count
     `);
   });
+}
+
+export async function deliverDueEvents(options: DeliverDueEventsOptions): Promise<{ delivered: number }> {
+  const now = options.now?.() ?? new Date();
+  await materializeDueSimulatorEvents(options.db, now);
 
   const secret = options.webhookSecret ?? process.env.RAIL_WEBHOOK_SECRET ?? "";
   const baseUrl = options.webhookBaseUrl ?? resolveWebhookBaseUrl();
   const fetchImpl = options.fetchImpl ?? fetch;
   let delivered = 0;
 
-  for (const row of claimed.rows as Array<{
-    event_id: string;
-    payload: string;
-    signature_mode: string;
-    attempt_count: number;
-  }>) {
-    const deliveryId = newId("dlv");
-    const signingSecret = row.signature_mode === "invalid" ? `${secret}:invalid` : secret;
-    const signature = signRailWebhook(row.payload, signingSecret || "missing-secret");
-    let responseStatus: number | null = null;
-    try {
-      const response = await fetchImpl(webhookUrl(baseUrl), {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-signature": signature,
-          "x-event-id": row.event_id,
-          "x-delivery-id": deliveryId,
-          "x-event-time": now.toISOString(),
-        },
-        body: row.payload,
-      });
-      responseStatus = response.status;
-    } catch {
-      responseStatus = null;
+  for (let pass = 0; pass < 20; pass += 1) {
+    const claimed = await claimDueEvents(options.db, now);
+    const rows = claimed.rows as Array<{
+      event_id: string;
+      payload: string;
+      signature_mode: string;
+      attempt_count: number;
+    }>;
+    if (rows.length === 0) {
+      break;
     }
 
-    await options.db.insert(simulatorDeliveries).values({
-      id: deliveryId,
-      eventId: row.event_id,
-      attempt: row.attempt_count,
-      signatureMode: row.signature_mode === "invalid" ? "invalid" : "valid",
-      responseStatus,
-      deliveredAt: now,
-    });
+    for (const row of rows) {
+      const deliveryId = newId("dlv");
+      const signingSecret = row.signature_mode === "invalid" ? `${secret}:invalid` : secret;
+      const signature = signRailWebhook(row.payload, signingSecret || "missing-secret");
+      let responseStatus: number | null = null;
+      try {
+        const response = await fetchImpl(webhookUrl(baseUrl), {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-signature": signature,
+            "x-event-id": row.event_id,
+            "x-delivery-id": deliveryId,
+            "x-event-time": now.toISOString(),
+          },
+          body: row.payload,
+        });
+        responseStatus = response.status;
+      } catch {
+        responseStatus = null;
+      }
 
-    const success = responseStatus !== null && responseStatus >= 200 && responseStatus < 500;
-    if (success) {
-      await options.db
-        .update(simulatorEvents)
-        .set({ status: "delivered", claimedAt: null })
-        .where(eq(simulatorEvents.eventId, row.event_id));
-      delivered += 1;
-    } else {
-      const nextAttemptAt = new Date(now.getTime() + backoffMs(row.attempt_count));
-      await options.db
-        .update(simulatorEvents)
-        .set({ status: "pending", claimedAt: null, nextAttemptAt })
-        .where(and(eq(simulatorEvents.eventId, row.event_id), eq(simulatorEvents.status, "delivering")));
+      await options.db.insert(simulatorDeliveries).values({
+        id: deliveryId,
+        eventId: row.event_id,
+        attempt: row.attempt_count,
+        signatureMode: row.signature_mode === "invalid" ? "invalid" : "valid",
+        responseStatus,
+        deliveredAt: now,
+      });
+
+      if (deliverySucceeded(row.signature_mode, responseStatus)) {
+        await options.db
+          .update(simulatorEvents)
+          .set({ status: "delivered", claimedAt: null })
+          .where(eq(simulatorEvents.eventId, row.event_id));
+        delivered += 1;
+      } else {
+        const nextAttemptAt = new Date(now.getTime() + backoffMs(row.attempt_count));
+        await options.db
+          .update(simulatorEvents)
+          .set({ status: "pending", claimedAt: null, nextAttemptAt })
+          .where(and(eq(simulatorEvents.eventId, row.event_id), eq(simulatorEvents.status, "delivering")));
+      }
+    }
+
+    if (rows.length < CLAIM_LIMIT) {
+      break;
     }
   }
 
