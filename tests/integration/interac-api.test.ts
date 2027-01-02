@@ -16,8 +16,8 @@ import {
 
 afterEach(async () => {
   delete process.env.SIM_REJECT_SUBMISSIONS;
-  delete process.env.SIM_INTERAC_AUTODEPOSIT_DELAY_MS;
-  delete process.env.SIM_INTERAC_EXPIRY_MS;
+  process.env.SIM_INTERAC_AUTODEPOSIT_DELAY_MS = "60000";
+  process.env.SIM_INTERAC_EXPIRY_MS = "60000";
   await assertLedgerInvariants();
 });
 

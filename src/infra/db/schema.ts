@@ -184,20 +184,38 @@ export const simulatorTransfers = pgTable(
     state: text("state").notNull(),
     autoOutcome: text("auto_outcome"),
     deliverAt: timestamptz("deliver_at"),
+    amountCents: cadCents("amount_cents").notNull().default(1),
     createdAt: timestamptz("created_at").notNull(),
   },
-  (table) => [check("simulator_transfers_rail_check", sql`${table.rail} IN ('eft', 'interac')`)],
+  (table) => [
+    check("simulator_transfers_rail_check", sql`${table.rail} IN ('eft', 'interac')`),
+    check("simulator_transfers_amount_cents_positive", sql`${table.amountCents} > 0`),
+  ],
 );
 
-export const simulatorEvents = pgTable("simulator_events", {
-  eventId: text("event_id").primaryKey(),
-  railReference: text("rail_reference")
-    .notNull()
-    .references(() => simulatorTransfers.railReference),
-  eventName: text("event_name").notNull(),
-  payload: text("payload").notNull(),
-  createdAt: timestamptz("created_at").notNull(),
-});
+export const simulatorEvents = pgTable(
+  "simulator_events",
+  {
+    eventId: text("event_id").primaryKey(),
+    railReference: text("rail_reference")
+      .notNull()
+      .references(() => simulatorTransfers.railReference),
+    eventName: text("event_name").notNull(),
+    payload: text("payload").notNull(),
+    createdAt: timestamptz("created_at").notNull(),
+    deliverAt: timestamptz("deliver_at").notNull(),
+    nextAttemptAt: timestamptz("next_attempt_at").notNull(),
+    status: text("status").notNull().default("pending"),
+    signatureMode: text("signature_mode").notNull().default("valid"),
+    attemptCount: integer("attempt_count").notNull().default(0),
+    claimedAt: timestamptz("claimed_at"),
+  },
+  (table) => [
+    check("simulator_events_status_check", sql`${table.status} IN ('pending', 'delivering', 'delivered')`),
+    check("simulator_events_signature_mode_check", sql`${table.signatureMode} IN ('valid', 'invalid')`),
+    index("simulator_events_due_idx").on(table.status, table.nextAttemptAt),
+  ],
+);
 
 export const simulatorDeliveries = pgTable(
   "simulator_deliveries",

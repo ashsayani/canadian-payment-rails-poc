@@ -3,6 +3,9 @@ import path from "node:path";
 import { afterAll, beforeAll } from "vitest";
 import { closeDb, getDb, getPool } from "@/infra/db/client";
 import { seedDatabase } from "@/infra/db/seed";
+import { startWebhookTestServer } from "./http-server";
+
+let webhookServer: { origin: string; close: () => Promise<void> } | undefined;
 
 beforeAll(async () => {
   if (!process.env.DATABASE_URL) {
@@ -20,8 +23,10 @@ beforeAll(async () => {
     migrationsFolder: path.join(process.cwd(), "src/infra/db/migrations"),
   });
   await seedDatabase();
+  webhookServer = await startWebhookTestServer();
 });
 
 afterAll(async () => {
+  await webhookServer?.close();
   await closeDb();
 });
